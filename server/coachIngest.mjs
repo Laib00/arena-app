@@ -7,6 +7,7 @@ import formidable from "formidable";
 import pdfParse from "pdf-parse";
 import mammoth from "mammoth";
 import { chunkPastedText } from "./chunkText.mjs";
+import { assertCoachIngestAllowed } from "./coachIngestLimits.mjs";
 
 function sanitizeFilename(name) {
   const base = String(name || "document")
@@ -114,8 +115,13 @@ export async function handleCoachIngest(req, res, env) {
   }
   const userId = userData.user.id;
 
+  const { data: limitBoot } = await supabase.rpc("get_coach_ingest_limits", {
+    p_library_id: null,
+  });
+  const bootMaxMb = Number(limitBoot?.limits?.max_upload_mb) || 25;
+
   const form = formidable({
-    maxFileSize: 25 * 1024 * 1024,
+    maxFileSize: bootMaxMb * 1024 * 1024,
     keepExtensions: true,
     multiples: false,
   });
@@ -176,6 +182,19 @@ export async function handleCoachIngest(req, res, env) {
 
   const fs = await import("node:fs/promises");
   const buf = await fs.readFile(file.filepath);
+
+  const precheck = await assertCoachIngestAllowed(supabase, {
+    libraryId,
+    fileBytes: buf.length,
+    newChunkCount: 0,
+  });
+  if (!precheck.ok) {
+    res.statusCode = 403;
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ error: precheck.error }));
+    return;
+  }
+
   const safeName = sanitizeFilename(file.originalFilename || "upload");
   const storagePath = `${userId}/${libraryId}/${Date.now()}-${safeName}`;
   const bucket = "coach-documents";
@@ -243,6 +262,22 @@ export async function handleCoachIngest(req, res, env) {
     res.statusCode = 400;
     res.setHeader("Content-Type", "application/json");
     res.end(JSON.stringify({ error: "No text extracted from file." }));
+    return;
+  }
+
+  const chunkGate = await assertCoachIngestAllowed(supabase, {
+    libraryId,
+    fileBytes: 0,
+    newChunkCount: parts.length,
+  });
+  if (!chunkGate.ok) {
+    await supabase
+      .from("knowledge_documents")
+      .update({ processing_status: "failed", error_message: chunkGate.error })
+      .eq("id", documentId);
+    res.statusCode = 403;
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ error: chunkGate.error }));
     return;
   }
 

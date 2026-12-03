@@ -8,6 +8,7 @@ import { chunkPastedText } from "./chunkText.mjs";
 import { parseYouTubeVideoUrl } from "./youtubeUrl.mjs";
 import { fetchYoutubeTranscriptPreferEnglish } from "./youtubeTranscript.mjs";
 import { fetchYoutubeOEmbed } from "./youtubeMeta.mjs";
+import { assertCoachIngestMetaAllowed } from "./coachIngestLimits.mjs";
 
 async function readJsonBody(req) {
   const chunks = [];
@@ -102,6 +103,12 @@ export async function handleCoachIngestYoutube(req, res, env) {
   const oembed = oembedPromise ? await oembedPromise : null;
   const docTitle = titleOpt || oembed?.title || defaultTitle;
 
+  const docGate = await assertCoachIngestMetaAllowed(supabase, { libraryId, newChunkCount: 0 });
+  if (!docGate.ok) {
+    sendJson(res, 403, { error: docGate.error });
+    return;
+  }
+
   const { data: docRow, error: docInsErr } = await supabase
     .from("knowledge_documents")
     .insert({
@@ -151,6 +158,16 @@ export async function handleCoachIngestYoutube(req, res, env) {
       .update({ processing_status: "failed", error_message: msg })
       .eq("id", documentId);
     sendJson(res, 400, { error: msg });
+    return;
+  }
+
+  const chunkGate = await assertCoachIngestMetaAllowed(supabase, { libraryId, newChunkCount: parts.length });
+  if (!chunkGate.ok) {
+    await supabase
+      .from("knowledge_documents")
+      .update({ processing_status: "failed", error_message: chunkGate.error })
+      .eq("id", documentId);
+    sendJson(res, 403, { error: chunkGate.error });
     return;
   }
 

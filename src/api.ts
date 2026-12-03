@@ -3,7 +3,13 @@ import type { ChatMessage } from "./types/domain";
 // Calls our own serverless proxy at /api/gemini — the Gemini API key
 // lives only on the server (see api/gemini.js), never in this browser code.
 
-async function callGemini(systemPrompt: string, messages: ChatMessage[]): Promise<string> {
+export type GeminiCallResult = {
+  text: string;
+  model?: string;
+  usage?: { input_tokens: number; output_tokens: number } | null;
+};
+
+async function callGemini(systemPrompt: string, messages: ChatMessage[]): Promise<GeminiCallResult> {
   // Internal messages use { role: 'user' | 'assistant', content }.
   // Gemini's API expects { role: 'user' | 'model', parts: [{ text }] }.
   const contents = messages.map((m) => ({
@@ -18,9 +24,12 @@ async function callGemini(systemPrompt: string, messages: ChatMessage[]): Promis
   });
 
   const raw = await response.text();
-  let data: { error?: string; text?: string; warning?: string } | null = null;
+  let data: { error?: string; text?: string; warning?: string; model?: string; usage?: GeminiCallResult["usage"] } | null =
+    null;
   try {
-    data = raw ? (JSON.parse(raw) as { error?: string; text?: string; warning?: string }) : null;
+    data = raw
+      ? (JSON.parse(raw) as { error?: string; text?: string; warning?: string; model?: string; usage?: GeminiCallResult["usage"] })
+      : null;
   } catch {
     throw new Error(
       "AI API returned an empty or invalid response. " +
@@ -29,7 +38,8 @@ async function callGemini(systemPrompt: string, messages: ChatMessage[]): Promis
     );
   }
   if (!response.ok) throw new Error(data?.error || `Request failed (${response.status})`);
-  return data?.text || (data?.warning ? `(${data.warning})` : "(no response)");
+  const text = data?.text || (data?.warning ? `(${data.warning})` : "(no response)");
+  return { text, model: data?.model, usage: data?.usage ?? null };
 }
 
 export { callGemini };

@@ -79,6 +79,8 @@
 //   }
 // }
 
+import { getRuntimeLlmSettings } from "./runtimeLlmSettings.js";
+
 export default async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -89,37 +91,47 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: "Request must include a non-empty 'contents' array." });
   }
  
-  const provider = (process.env.LLM_PROVIDER || "gemini").toLowerCase();
- 
+  const runtime = await getRuntimeLlmSettings(process.env);
+  const provider = (runtime.provider || process.env.LLM_PROVIDER || "gemini").toLowerCase();
+
   try {
-    let text;
+    let result;
     if (provider === "groq") {
-      text = await callGroq(systemPrompt, contents);
+      result = { text: await callGroq(systemPrompt, contents), model: process.env.GROQ_MODEL, usage: null };
     } else if (provider === "deepseek") {
-      text = await callDeepSeek(systemPrompt, contents);
+      result = {
+        text: await callDeepSeek(systemPrompt, contents),
+        model: process.env.DEEPSEEK_MODEL,
+        usage: null,
+      };
     } else if (provider === "kimi") {
-      text = await callKimi(systemPrompt, contents);
+      result = { text: await callKimi(systemPrompt, contents), model: process.env.KIMI_MODEL, usage: null };
     } else {
-      text = await callGemini(systemPrompt, contents);
+      result = await callGemini(systemPrompt, contents, runtime.chat_model);
     }
- 
+
+    const text = result.text;
     if (!text) {
       return res.status(200).json({ text: "", warning: "No text returned by the model." });
     }
-    return res.status(200).json({ text });
+    return res.status(200).json({
+      text,
+      model: result.model || runtime.chat_model,
+      usage: result.usage || null,
+    });
   } catch (e) {
     return res.status(e.status || 500).json({ error: e.message || "Unknown server error" });
   }
 }
  
-async function callGemini(systemPrompt, contents) {
+async function callGemini(systemPrompt, contents, modelOverride) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     const err = new Error("Server is missing GEMINI_API_KEY.");
     err.status = 500;
     throw err;
   }
-  const model = process.env.GEMINI_MODEL || "gemini-3.6-flash";
+  const model = modelOverride || process.env.GEMINI_MODEL || "gemini-3.6-flash";
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
  
   const body = {
@@ -139,7 +151,16 @@ async function callGemini(systemPrompt, contents) {
     err.status = r.status;
     throw err;
   }
-  return data?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "";
+  const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") || "";
+  const usageMeta = data?.usageMetadata || {};
+  return {
+    text,
+    model,
+    usage: {
+      input_tokens: Number(usageMeta.promptTokenCount) || 0,
+      output_tokens: Number(usageMeta.candidatesTokenCount) || 0,
+    },
+  };
 }
  
 function toChatMessages(systemPrompt, contents) {

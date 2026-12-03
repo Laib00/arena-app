@@ -34,7 +34,7 @@ import {
   type WorkspaceBag,
 } from "./agentWorkspaces";
 import { buildGuideDrivenSystemPrompt, buildSystemPrompt, isGuidePersona } from "./prompts";
-import { callGemini } from "./api";
+import { callGemini, type GeminiCallResult } from "./api";
 import { saveProfileFields } from "./profileApi";
 import { computePracticeStreak } from "./streak";
 import { sessionHasChallenge, xpForSession } from "./xp";
@@ -57,6 +57,7 @@ import ProfileScreen from "./pages/ProfileScreen";
 import SessionHistory from "./pages/SessionHistory";
 import PracticeRoom from "./pages/PracticeRoom";
 import CoachArea from "./coach/CoachArea";
+import AdminArea from "./admin/AdminArea";
 import type {
   AgentProfile,
   Aim,
@@ -113,6 +114,30 @@ type DebriefSections = {
 function jwtSaysCoach(session: Session | null | undefined): boolean {
   const raw = session?.user?.user_metadata?.account_type;
   return typeof raw === "string" && raw.trim().toLowerCase() === "coach";
+}
+
+async function recordLlmUsage(convId: string | null, result: GeminiCallResult) {
+  const u = result.usage;
+  if (!convId || !u) return;
+  try {
+    const { data } = await supabase
+      .from("conversations")
+      .select("tokens_input, tokens_output")
+      .eq("id", convId)
+      .maybeSingle();
+    const prevIn = Number(data?.tokens_input) || 0;
+    const prevOut = Number(data?.tokens_output) || 0;
+    await supabase
+      .from("conversations")
+      .update({
+        tokens_input: prevIn + (u.input_tokens || 0),
+        tokens_output: prevOut + (u.output_tokens || 0),
+        ...(result.model ? { llm_model: result.model } : {}),
+      })
+      .eq("id", convId);
+  } catch {
+    /* non-fatal */
+  }
 }
 
 export default function App() {
@@ -259,6 +284,7 @@ export default function App() {
   const chatMatch = matchPath({ path: `${APP_BASE}/chat/:conversationId`, end: true }, location.pathname);
   const routeConvId = chatMatch?.params?.conversationId || null;
   const isCoachRoute = Boolean(matchPath({ path: `${APP_BASE}/coach`, end: false }, location.pathname));
+  const isAdminRoute = Boolean(matchPath({ path: `${APP_BASE}/admin`, end: false }, location.pathname));
   const isHistory = Boolean(matchPath({ path: `${APP_BASE}/history`, end: true }, location.pathname));
   const isProfile = Boolean(matchPath({ path: `${APP_BASE}/profile`, end: true }, location.pathname));
   const isTeam = Boolean(matchPath({ path: `${APP_BASE}/team`, end: true }, location.pathname));
@@ -272,12 +298,19 @@ export default function App() {
     hasCoachGoogleIntent() ||
     searchParams.get("coach_google_intent") === "1";
   const isCoachUser = profile?.role === "coach" || coachFromJwt;
+  const isAdminUser = profile?.role === "admin";
 
   useEffect(() => {
-    if (session === undefined || !session || !profile || !isCoachUser) return;
+    if (session === undefined || !session || !profile || !isCoachUser || isAdminUser) return;
     const path = location.pathname.replace(/\/$/, "") || APP_BASE;
     if (path === APP_BASE || path === `${APP_BASE}/`) navigate(appPath("/coach"), { replace: true });
-  }, [session, profile?.id, isCoachUser, location.pathname, navigate]);
+  }, [session, profile?.id, isCoachUser, isAdminUser, location.pathname, navigate]);
+
+  useEffect(() => {
+    if (session === undefined || !session || !profile || !isAdminUser || isAdminRoute) return;
+    const path = location.pathname.replace(/\/$/, "") || APP_BASE;
+    if (path === APP_BASE || path === `${APP_BASE}/`) navigate(appPath("/admin"), { replace: true });
+  }, [session, profile?.id, isAdminUser, isAdminRoute, location.pathname, navigate]);
 
   /** JWT says coach but DB still trainee — re-run ensure_own_profile after Supabase SQL fix. */
   useEffect(() => {
@@ -1064,7 +1097,9 @@ export default function App() {
           await logConversationRetrievals(supabase, newConversationId, behaviorQuery, matches);
         }
       }
-      const reply = await callGemini(systemPrompt, [seedForApi]);
+      const gemini = await callGemini(systemPrompt, [seedForApi]);
+      const reply = gemini.text;
+      void recordLlmUsage(newConversationId, gemini);
       setApiMessages([seedForApi, { role: "assistant", content: reply }]);
       setDisplayMessages([{ role: "assistant", content: reply }]);
       if (newConversationId) saveMessage(newConversationId, "client", reply);
@@ -1218,7 +1253,9 @@ export default function App() {
           await logConversationRetrievals(supabase, conversationId, turnQuery, matches);
         }
       }
-      const reply = await callGemini(systemPrompt, newApiMessages);
+      const gemini = await callGemini(systemPrompt, newApiMessages);
+      const reply = gemini.text;
+      void recordLlmUsage(conversationId, gemini);
       setApiMessages((prev) => [...prev, { role: "assistant", content: reply }]);
       setDisplayMessages((prev) => [...prev, { role: "assistant", content: reply }]);
       if (conversationId) saveMessage(conversationId, "client", reply);
@@ -1360,6 +1397,7 @@ export default function App() {
   }
 
   if (!session) {
+    if (isAdminRoute) return <Navigate to="/login/admin" replace />;
     return <Auth />;
   }
 
@@ -1398,6 +1436,7 @@ export default function App() {
   // Google (and any incomplete profile) must complete setup once
   const needsProfileSetup =
     !isCoachUser &&
+    !isAdminUser &&
     !coachIntentPending &&
     (practicePack === "education"
       ? !isEducationProfileComplete(himself)
@@ -1444,6 +1483,23 @@ export default function App() {
         onSignOut={() => supabase.auth.signOut()}
       />
     );
+  }
+
+  if (isAdminRoute) {
+    if (!isAdminUser) {
+      return <Navigate to="/login/admin" replace />;
+    }
+    return (
+      <AdminArea
+        profileId={profile.id}
+        email={profile.email}
+        onSignOut={() => supabase.auth.signOut()}
+      />
+    );
+  }
+
+  if (isAdminUser && !isCoachUser) {
+    return <Navigate to={appPath("/admin")} replace />;
   }
 
   if (!resumeChecked) {
@@ -1530,7 +1586,9 @@ export default function App() {
     location.pathname !== APP_BASE &&
     location.pathname !== `${APP_BASE}/` &&
     !isCoachRoute &&
-    !location.pathname.startsWith(`${APP_BASE}/coach/`)
+    !isAdminRoute &&
+    !location.pathname.startsWith(`${APP_BASE}/coach/`) &&
+    !location.pathname.startsWith(`${APP_BASE}/admin/`)
   ) {
     return <Navigate to={appPath()} replace />;
   }
@@ -1635,7 +1693,7 @@ export default function App() {
             onMenuToggle={() => setSidebarOpen(true)}
             debriefOpen={debriefOpen}
             setDebriefOpen={setDebriefOpen}
-            callGemini={callGemini}
+            callGemini={async (systemPrompt, messages) => (await callGemini(systemPrompt, messages)).text}
             onSaveDebrief={(payload) => saveDebrief(payload as Record<string, unknown>)}
             ragLibraryId={
               sessionRagLibraryId &&
