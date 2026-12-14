@@ -136,7 +136,7 @@ create policy "llm_models admin write"
   with check (public.is_admin());
 
 insert into public.llm_models (model_id, display_name, provider, purpose, is_default, active)
-select 'gemini-3.6-flash', 'Gemini 3.6 Flash (chat)', 'gemini', 'chat', true, true
+select 'gemini-3.5-flash-lite', 'Gemini 3.5 Flash Lite (chat)', 'gemini', 'chat', true, true
 where not exists (
   select 1 from public.llm_models where purpose = 'chat' and is_default and active
 );

@@ -1,5 +1,7 @@
 /**
- * Load chat/embedding model ids from Supabase (admin-configured) with .env fallback.
+ * Load chat/embedding model ids from Supabase (admin portal = source of truth).
+ * .env is used only when the DB/RPC is unavailable or a field is missing.
+ * Never writes back to the DB — restarting the server does not overwrite admin choices.
  */
 import { createClient } from "@supabase/supabase-js";
 
@@ -12,7 +14,7 @@ export async function getRuntimeLlmSettings(env = process.env) {
 
   const fallback = {
     provider: (env.LLM_PROVIDER || "gemini").toLowerCase(),
-    chat_model: env.GEMINI_MODEL || "gemini-3.6-flash",
+    chat_model: env.GEMINI_MODEL || "gemini-3.5-flash-lite",
     embedding_model: env.GEMINI_EMBEDDING_MODEL || "gemini-embedding-001",
   };
 

@@ -6,7 +6,7 @@
 //
 // Gemini:
 //   GEMINI_API_KEY      https://aistudio.google.com/apikey
-//   GEMINI_MODEL        default gemini-3.6-flash
+//   GEMINI_MODEL        default gemini-3.5-flash-lite
 //
 // Groq:
 //   GROQ_API_KEY
@@ -36,7 +36,7 @@
 //     return res.status(400).json({ error: "Request must include a non-empty 'contents' array." });
 //   }
 
-//   const model = process.env.GEMINI_MODEL || "gemini-3.6-flash";
+//   const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 //   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
 //   const body = {
@@ -80,6 +80,7 @@
 // }
 
 import { getRuntimeLlmSettings } from "./runtimeLlmSettings.js";
+import { outboundFetch } from "./outboundFetch.js";
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
@@ -131,23 +132,49 @@ async function callGemini(systemPrompt, contents, modelOverride) {
     err.status = 500;
     throw err;
   }
-  const model = modelOverride || process.env.GEMINI_MODEL || "gemini-3.6-flash";
+
+  // Admin portal default wins; .env is fallback only. Retry on transient 503s.
+  const candidates = [
+    modelOverride,
+    process.env.GEMINI_MODEL,
+    "gemini-3.5-flash-lite",
+    "gemini-3-flash-preview",
+  ].filter(Boolean);
+  const models = [...new Set(candidates)];
+
+  let lastErr;
+  for (const model of models) {
+    try {
+      return await callGeminiOnce(apiKey, systemPrompt, contents, model);
+    } catch (e) {
+      lastErr = e;
+      const msg = String(e?.message || "");
+      const retryable =
+        e?.status === 503 || /high demand|overloaded|try again later/i.test(msg);
+      if (!retryable) throw e;
+    }
+  }
+  throw lastErr;
+}
+
+async function callGeminiOnce(apiKey, systemPrompt, contents, model) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
- 
   const body = {
     contents,
     ...(systemPrompt ? { systemInstruction: { parts: [{ text: systemPrompt }] } } : {}),
   };
- 
-  const r = await fetch(url, {
+
+  const r = await outboundFetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
     body: JSON.stringify(body),
   });
   const data = await r.json();
- 
+
   if (!r.ok) {
-    const err = new Error(data?.error?.message || `Gemini API error (${r.status})`);
+    const err = new Error(
+      `${data?.error?.message || `Gemini API error (${r.status})`} (model: ${model})`
+    );
     err.status = r.status;
     throw err;
   }
@@ -175,7 +202,7 @@ function toChatMessages(systemPrompt, contents) {
 
 async function callOpenAICompatible({ apiKey, model, url, label, systemPrompt, contents }) {
   const messages = toChatMessages(systemPrompt, contents);
-  const r = await fetch(url, {
+  const r = await outboundFetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
     body: JSON.stringify({ model, messages, max_tokens: 1000 }),
