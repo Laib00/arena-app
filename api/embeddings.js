@@ -3,6 +3,7 @@
  * Requires GEMINI_API_KEY (same as chat). Never expose key to browser.
  */
 import { getRuntimeLlmSettings } from "./runtimeLlmSettings.js";
+import { outboundFetch } from "./outboundFetch.js";
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
@@ -26,7 +27,7 @@ export default async function handler(req, res) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:embedContent`;
 
   try {
-    const r = await fetch(url, {
+    const r = await outboundFetch(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

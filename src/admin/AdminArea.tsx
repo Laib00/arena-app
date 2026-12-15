@@ -102,9 +102,32 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
     provider: "gemini",
     purpose: "chat",
   });
+  const [envHint, setEnvHint] = useState<{
+    provider: string;
+    chat_model: string | null;
+    embedding_model: string | null;
+    has_gemini_key: boolean;
+  } | null>(null);
+  const [runtimeHint, setRuntimeHint] = useState<{
+    provider?: string;
+    chat_model?: string | null;
+    embedding_model?: string | null;
+  } | null>(null);
   const [subscriptionPlans, setSubscriptionPlans] = useState<(SubscriptionPlan & { is_default?: boolean })[]>([]);
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const planNameById = new Map(subscriptionPlans.map((p) => [p.id, p.display_name]));
+
+  async function clearRuntimeCache() {
+    try {
+      await fetch("/api/llm-env", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "clear-cache" }),
+      });
+    } catch {
+      /* non-fatal */
+    }
+  }
 
   const loadModels = useCallback(async () => {
     const { data, error: e } = await supabase.from("llm_models").select("*").order("purpose").order("display_name");
@@ -123,6 +146,30 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
       if (row.key === "limits" && row.value && typeof row.value === "object") {
         setLimits(row.value as LimitsValue);
       }
+    }
+  }, []);
+
+  const loadEnvHint = useCallback(async () => {
+    try {
+      const r = await fetch("/api/llm-env");
+      if (!r.ok) return;
+      const data = (await r.json()) as {
+        env?: {
+          provider: string;
+          chat_model: string | null;
+          embedding_model: string | null;
+          has_gemini_key: boolean;
+        };
+        runtime?: {
+          provider?: string;
+          chat_model?: string | null;
+          embedding_model?: string | null;
+        };
+      };
+      if (data.env) setEnvHint(data.env);
+      if (data.runtime) setRuntimeHint(data.runtime);
+    } catch {
+      /* optional */
     }
   }, []);
 
@@ -210,6 +257,7 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
         if (active === "models") {
           await loadModels();
           await loadSettings();
+          await loadEnvHint();
         }
         if (active === "users") {
           await loadPlans();
@@ -224,7 +272,7 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
       }
     };
     void run();
-  }, [active, loadModels, loadSettings, loadPlans, loadUsers, loadUsage, loadFailedDocs, runHealthChecks]);
+  }, [active, loadModels, loadSettings, loadEnvHint, loadPlans, loadUsers, loadUsage, loadFailedDocs, runHealthChecks]);
 
   async function saveProvider() {
     setError(null);
@@ -236,7 +284,9 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
       setError(e.message);
       return;
     }
-    setOk("Provider saved.");
+    await clearRuntimeCache();
+    await loadEnvHint();
+    setOk("Provider saved. This stays set across server restarts.");
   }
 
   async function setDefaultModel(id: string, purpose: string) {
@@ -247,8 +297,91 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
       setError(e.message);
       return;
     }
+    await clearRuntimeCache();
     await loadModels();
-    setOk("Default model updated. Server picks this up within ~30s (or restart API).");
+    await loadEnvHint();
+    setOk("Default model updated. Portal choice is the source of truth (survives restarts).");
+  }
+
+  async function ensureModelDefault(opts: {
+    model_id: string;
+    display_name: string;
+    provider: string;
+    purpose: string;
+  }) {
+    const { model_id, display_name, provider, purpose } = opts;
+    const { data: existing, error: findErr } = await supabase
+      .from("llm_models")
+      .select("id")
+      .eq("provider", provider)
+      .eq("model_id", model_id)
+      .eq("purpose", purpose)
+      .maybeSingle();
+    if (findErr) throw new Error(findErr.message);
+
+    let id = existing?.id as string | undefined;
+    if (!id) {
+      const { data: inserted, error: insErr } = await supabase
+        .from("llm_models")
+        .insert({
+          model_id,
+          display_name,
+          provider,
+          purpose,
+          active: true,
+          is_default: false,
+        })
+        .select("id")
+        .single();
+      if (insErr) throw new Error(insErr.message);
+      id = inserted.id;
+    }
+
+    await supabase.from("llm_models").update({ is_default: false }).eq("purpose", purpose);
+    const { error: defErr } = await supabase
+      .from("llm_models")
+      .update({ is_default: true, active: true, updated_at: new Date().toISOString() })
+      .eq("id", id);
+    if (defErr) throw new Error(defErr.message);
+  }
+
+  async function applyEnvModels() {
+    if (!envHint) return;
+    setError(null);
+    setOk(null);
+    try {
+      const provider = envHint.provider || "gemini";
+      const { error: provErr } = await supabase
+        .from("app_settings")
+        .upsert({ key: "llm", value: { provider }, updated_by: profileId }, { onConflict: "key" });
+      if (provErr) throw new Error(provErr.message);
+      setLlmProvider(provider);
+
+      if (envHint.chat_model) {
+        await ensureModelDefault({
+          model_id: envHint.chat_model,
+          display_name: `${envHint.chat_model} (from .env)`,
+          provider: provider === "gemini" ? "gemini" : provider,
+          purpose: "chat",
+        });
+      }
+      if (envHint.embedding_model) {
+        await ensureModelDefault({
+          model_id: envHint.embedding_model,
+          display_name: `${envHint.embedding_model} (from .env)`,
+          provider: "gemini",
+          purpose: "embedding",
+        });
+      }
+
+      await clearRuntimeCache();
+      await loadModels();
+      await loadSettings();
+      await loadEnvHint();
+      setOk("Applied .env models into the catalog as defaults. Future restarts will not undo this.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to apply .env models");
+    }
   }
 
   async function addModel(e: React.FormEvent) {
@@ -268,7 +401,7 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
     }
     setNewModel({ model_id: "", display_name: "", provider: "gemini", purpose: "chat" });
     await loadModels();
-    setOk("Model added.");
+    setOk("Model added. Click Make default to use it.");
   }
 
   async function changeUserRole(targetId: string, role: string) {
@@ -357,6 +490,20 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
         {active === "models" && (
           <>
             <div style={card}>
+              <div style={{ fontWeight: 700, marginBottom: 8 }}>How this works</div>
+              <p style={{ fontSize: 13, color: "#6B7280", margin: 0, lineHeight: 1.55 }}>
+                This page chooses the live models. Server <code>.env</code> holds API keys only.
+                Changing defaults here survives restarts. Applying from .env is optional and only
+                runs when you click the button.
+              </p>
+              {runtimeHint && (
+                <p style={{ fontSize: 12, color: "#4B5563", margin: "10px 0 0", fontFamily: "monospace" }}>
+                  Server currently using → provider: {runtimeHint.provider || "—"} · chat:{" "}
+                  {runtimeHint.chat_model || "—"} · embedding: {runtimeHint.embedding_model || "—"}
+                </p>
+              )}
+            </div>
+            <div style={card}>
               <div style={{ fontWeight: 700, marginBottom: 10 }}>Chat provider</div>
               <select
                 value={llmProvider}
@@ -372,6 +519,35 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
                 Save provider
               </button>
             </div>
+            {envHint && (
+              <div style={card}>
+                <div style={{ fontWeight: 700, marginBottom: 8 }}>Server .env (suggestion)</div>
+                <p style={{ fontSize: 13, color: "#6B7280", marginTop: 0, lineHeight: 1.55 }}>
+                  Read-only view of model names in <code>.env</code>. Does not change anything until
+                  you apply. Keys are never shown.
+                </p>
+                <ul style={{ margin: "0 0 12px", paddingLeft: 18, fontSize: 13, lineHeight: 1.7 }}>
+                  <li>
+                    Provider: <code>{envHint.provider}</code>
+                  </li>
+                  <li>
+                    Chat model: <code>{envHint.chat_model || "(not set)"}</code>
+                  </li>
+                  <li>
+                    Embedding model: <code>{envHint.embedding_model || "(not set)"}</code>
+                  </li>
+                  <li>Gemini key present: {envHint.has_gemini_key ? "yes" : "no"}</li>
+                </ul>
+                <button
+                  type="button"
+                  style={btnPrimary}
+                  disabled={!envHint.chat_model && !envHint.embedding_model}
+                  onClick={() => void applyEnvModels()}
+                >
+                  Apply .env models as defaults
+                </button>
+              </div>
+            )}
             <div style={card}>
               <div style={{ fontWeight: 700, marginBottom: 12 }}>Model catalog</div>
               <p style={{ fontSize: 13, color: "#6B7280", marginTop: 0 }}>
