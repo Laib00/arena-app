@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { supabase } from "../supabaseClient";
 import { NAVY, GOLD, inputStyle } from "../theme";
-import { audienceLabel, formatCoachLimitsLine } from "./planLabels";
+import { audienceLabel, formatCoachLimitsLine, formatTraineeLimitsLine } from "./planLabels";
 
 export type SubscriptionPlan = {
   id: string;
@@ -9,6 +9,7 @@ export type SubscriptionPlan = {
   display_name: string;
   audience: string;
   limits: Record<string, unknown>;
+  sort_order?: number;
 };
 
 export type UserDetailPayload = {
@@ -213,13 +214,20 @@ export default function AdminUserDetail({ userId, plans, onClose, onUpdated }: P
 
             <div style={{ borderTop: "1px solid #E2DFD6", paddingTop: 14, marginBottom: 14 }}>
               <div style={{ fontWeight: 700, marginBottom: 8 }}>Subscription plan</div>
-              <p style={{ margin: "0 0 8px", fontSize: 13, color: "#6B7280" }}>
+              <p style={{ margin: "0 0 8px", fontSize: 13, color: "#6B7280", lineHeight: 1.5 }}>
                 Current:{" "}
                 <strong>
                   {detail.plan
                     ? `${audienceLabel(detail.plan.audience)} — ${detail.plan.display_name}`
                     : `Default ${audience} tier`}
                 </strong>
+                {detail.profile.role === "coach" ? (
+                  <>
+                    <br />
+                    Upload / paste / YouTube limits use <strong>this</strong> tier — not the &quot;default for new coaches&quot;
+                    radio on Plans.
+                  </>
+                ) : null}
               </p>
               <select
                 value={planId}
@@ -236,6 +244,11 @@ export default function AdminUserDetail({ userId, plans, onClose, onUpdated }: P
               {detail.profile.role === "coach" && detail.plan?.limits && (
                 <p style={{ fontSize: 12, color: NAVY, background: "#F7F5F2", padding: 10, borderRadius: 8, margin: "0 0 8px", lineHeight: 1.5 }}>
                   {formatCoachLimitsLine(detail.plan.limits)}
+                </p>
+              )}
+              {detail.profile.role === "trainee" && detail.plan?.limits && (
+                <p style={{ fontSize: 12, color: NAVY, background: "#F7F5F2", padding: 10, borderRadius: 8, margin: "0 0 8px", lineHeight: 1.5 }}>
+                  {formatTraineeLimitsLine(detail.plan.limits)}
                 </p>
               )}
               <button type="button" style={btnPrimary} onClick={() => void savePlan()}>

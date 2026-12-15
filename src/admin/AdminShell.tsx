@@ -4,7 +4,7 @@ import { Activity, BookOpen, Gauge, LogOut, Settings, Users } from "lucide-react
 import { appPath } from "../routes";
 import { NAVY, CREAM, GOLD } from "../theme";
 
-export type AdminNavKey = "dashboard" | "models" | "users" | "plans" | "usage" | "libraries" | "limits";
+export type AdminNavKey = "dashboard" | "models" | "users" | "plans" | "usage" | "libraries";
 
 type Props = {
   active: AdminNavKey;
@@ -19,7 +19,6 @@ const navItems: { key: AdminNavKey; to: string; label: string; icon: typeof Acti
   { key: "plans", to: appPath("/admin/plans"), label: "Plans", icon: Settings },
   { key: "usage", to: appPath("/admin/usage"), label: "Usage", icon: Gauge },
   { key: "libraries", to: appPath("/admin/libraries"), label: "Libraries", icon: BookOpen },
-  { key: "limits", to: appPath("/admin/limits"), label: "Limits", icon: Settings },
 ];
 
 export default function AdminShell({ active, onSignOut, children }: Props) {

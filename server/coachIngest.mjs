@@ -9,10 +9,16 @@ import mammoth from "mammoth";
 import { chunkPastedText } from "./chunkText.mjs";
 import { assertCoachIngestAllowed } from "./coachIngestLimits.mjs";
 
+/** Storage object keys must be URL-safe; em dashes, &, spaces, etc. cause "Invalid key". */
 function sanitizeFilename(name) {
   const base = String(name || "document")
-    .replace(/[/\\?*:|"<>]/g, "-")
-    .slice(0, 200);
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[/\\?*:|"<>#%&+,\u2013\u2014]/g, "-")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 120);
   return base || "document";
 }
 

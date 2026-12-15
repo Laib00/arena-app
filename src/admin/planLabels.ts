@@ -34,6 +34,41 @@ export function formatCoachLimitsLine(limits: Record<string, unknown>): string {
   ].join(" · ");
 }
 
+export type TraineeLimitsForm = {
+  max_conversations_per_month: number;
+  max_tokens_per_month: number;
+};
+
+export function traineeLimitsHaveCaps(limits: Record<string, unknown>): boolean {
+  const conv = limits.max_conversations_per_month;
+  const tok = limits.max_tokens_per_month;
+  return (typeof conv === "number" && conv > 0) || (typeof tok === "number" && tok > 0) ||
+    (typeof conv === "string" && Number(conv) > 0) ||
+    (typeof tok === "string" && Number(tok) > 0);
+}
+
+export function traineeLimitsFromRecord(limits: Record<string, unknown>): TraineeLimitsForm {
+  return {
+    max_conversations_per_month: Number(limits.max_conversations_per_month) || 15,
+    max_tokens_per_month: Number(limits.max_tokens_per_month) || 80000,
+  };
+}
+
+export function traineeLimitsToRecord(form: TraineeLimitsForm): Record<string, number> {
+  return {
+    max_conversations_per_month: form.max_conversations_per_month,
+    max_tokens_per_month: form.max_tokens_per_month,
+  };
+}
+
+export function formatTraineeLimitsLine(limits: Record<string, unknown>): string {
+  if (!traineeLimitsHaveCaps(limits)) {
+    return "Caps not saved in database yet — enforcement uses defaults (15 sessions / 80,000 tokens per month) until you save this tier.";
+  }
+  const f = traineeLimitsFromRecord(limits);
+  return `${f.max_conversations_per_month} sessions / month · ${f.max_tokens_per_month.toLocaleString()} AI tokens / month`;
+}
+
 export function audienceLabel(audience: string): string {
   return audience === "coach" ? "Coach" : "Trainee";
 }

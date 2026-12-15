@@ -9,6 +9,9 @@ import {
 } from "./rag";
 import { NAVY, ACCENT as GOLD } from "./theme";
 import { formatAiText } from "./formatAiText";
+import type { GeminiCallResult } from "./api";
+import { recordLlmUsage } from "./recordLlmUsage";
+import { assertTraineeUsageAllowed } from "./trainee/checkTraineeUsage";
 import type { AgentProfile, Aim, ChatMessage, Persona, Setting } from "./types/domain";
 
 type EvalSections = Record<string, string>;
@@ -316,7 +319,7 @@ export default function SessionDebrief({
   setting: Setting;
   displayMessages: ChatMessage[];
   conversationId: string | null;
-  callAI: (systemPrompt: string, messages: ChatMessage[]) => Promise<string>;
+  callAI: (systemPrompt: string, messages: ChatMessage[]) => Promise<GeminiCallResult>;
   onSaveDebrief: (payload: Record<string, unknown>) => Promise<void> | void;
   /** Coach library for post-session analysis (from enrollment; picker optional). */
   ragLibraryId?: string | null;
@@ -357,12 +360,22 @@ export default function SessionDebrief({
       .join("\n\n");
   }
 
+  async function invokeDebriefAI(systemPrompt: string, messages: ChatMessage[]) {
+    if (supabase) {
+      const gate = await assertTraineeUsageAllowed(supabase, "message");
+      if (!gate.ok) throw new Error(gate.error);
+    }
+    const result = await callAI(systemPrompt, messages);
+    void recordLlmUsage(conversationId, result);
+    return result.text;
+  }
+
   async function generateFeedback() {
     setLoading(true);
     setError(null);
     try {
       const prompt = buildClientFeedbackPrompt(himself, client, aim, setting);
-      const text = await callAI(prompt, [{ role: "user", content: `Transcript:\n\n${transcriptText()}` }]);
+      const text = await invokeDebriefAI(prompt, [{ role: "user", content: `Transcript:\n\n${transcriptText()}` }]);
       setClientFeedback(text);
     } catch (e) {
       setError("Couldn't generate client feedback. " + (e instanceof Error ? e.message : String(e)));
@@ -378,7 +391,7 @@ export default function SessionDebrief({
       const reflectionJson = serializeReflectionAnswers(reflectionPrompts, reflectionAnswers);
       const updateJson = serializeReflectionAnswers(updatePrompts, updateAnswers);
       const prompt = buildFactsPrompt(himself, client, aim, setting);
-      const text = await callAI(prompt, [{
+      const text = await invokeDebriefAI(prompt, [{
         role: "user",
         content: `Transcript:\n\n${transcriptText()}\n\nTrainee reflection before client feedback (context only — do not coach):\n${formatReflectionForPrompt(reflectionJson)}\n\nTrainee reflection update after client feedback (context only — do not coach):\n${formatReflectionForPrompt(updateJson)}`,
       }]);
@@ -437,7 +450,7 @@ export default function SessionDebrief({
       }
 
       const prompt = buildEvalPrompt(himself, client, aim, setting, coachPlaybookBlock);
-      const text = await callAI(prompt, [{
+      const text = await invokeDebriefAI(prompt, [{
         role: "user",
         content: `Transcript:\n\n${transcriptText()}\n\nSession facts (context):\n${facts || "(none)"}\n\nTrainee reflection before client feedback:\n${reflectionText}\n\nClient feedback:\n${clientFeedback || "(none)"}\n\nTrainee reflection update:\n${updateText}`,
       }]);

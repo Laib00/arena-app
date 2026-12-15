@@ -35,6 +35,8 @@ import {
 } from "./agentWorkspaces";
 import { buildGuideDrivenSystemPrompt, buildSystemPrompt, isGuidePersona } from "./prompts";
 import { callGemini, type GeminiCallResult } from "./api";
+import { recordLlmUsage } from "./recordLlmUsage";
+import { assertTraineeUsageAllowed } from "./trainee/checkTraineeUsage";
 import { saveProfileFields } from "./profileApi";
 import { computePracticeStreak } from "./streak";
 import { sessionHasChallenge, xpForSession } from "./xp";
@@ -114,30 +116,6 @@ type DebriefSections = {
 function jwtSaysCoach(session: Session | null | undefined): boolean {
   const raw = session?.user?.user_metadata?.account_type;
   return typeof raw === "string" && raw.trim().toLowerCase() === "coach";
-}
-
-async function recordLlmUsage(convId: string | null, result: GeminiCallResult) {
-  const u = result.usage;
-  if (!convId || !u) return;
-  try {
-    const { data } = await supabase
-      .from("conversations")
-      .select("tokens_input, tokens_output")
-      .eq("id", convId)
-      .maybeSingle();
-    const prevIn = Number(data?.tokens_input) || 0;
-    const prevOut = Number(data?.tokens_output) || 0;
-    await supabase
-      .from("conversations")
-      .update({
-        tokens_input: prevIn + (u.input_tokens || 0),
-        tokens_output: prevOut + (u.output_tokens || 0),
-        ...(result.model ? { llm_model: result.model } : {}),
-      })
-      .eq("id", convId);
-  } catch {
-    /* non-fatal */
-  }
 }
 
 export default function App() {
@@ -972,6 +950,13 @@ export default function App() {
     ragLibraryId: explicitRagId = undefined,
   }: StartRoleplayOptions) {
     if (!session || !startClient || !startAim || !startSetting) return;
+    const usageGate = await assertTraineeUsageAllowed(supabase, "new_session");
+    if (!usageGate.ok) {
+      setError(usageGate.error);
+      setStep("setup");
+      goHome();
+      return;
+    }
     const rawRagId =
       explicitRagId !== undefined
         ? explicitRagId
@@ -985,7 +970,6 @@ export default function App() {
     setSessionRagBehaviorBrief(null);
     setError(null);
     setLoading(true);
-    setStep("chat");
     setChallenge(startChallenge);
     setRandomClient(startClient);
     setClientId(null);
@@ -1017,7 +1001,6 @@ export default function App() {
       if (dbErr) throw dbErr;
       newConversationId = data.id;
       setConversationId(newConversationId);
-      if (newConversationId) goChat(newConversationId);
       refreshOpenConversations();
       refreshMetPersonas();
     } catch (e) {
@@ -1047,7 +1030,6 @@ export default function App() {
           if (!dbErr2) {
             newConversationId = data.id;
             setConversationId(newConversationId);
-            if (newConversationId) goChat(newConversationId);
             refreshOpenConversations();
             refreshMetPersonas();
           }
@@ -1056,6 +1038,17 @@ export default function App() {
         }
       }
     }
+
+    if (!newConversationId) {
+      setStep("setup");
+      goHome();
+      setError((prev) => prev || "Could not start a new practice session. Try again.");
+      setLoading(false);
+      return;
+    }
+
+    setStep("chat");
+    goChat(newConversationId);
 
     const seedText =
       "(The roleplay is beginning now. Open the conversation yourself, in character, exactly as instructed in your system prompt.)";
@@ -1105,6 +1098,8 @@ export default function App() {
       if (newConversationId) saveMessage(newConversationId, "client", reply);
     } catch (e) {
       setError("Couldn't start the roleplay. " + (e instanceof Error ? e.message : String(e)));
+      setStep("setup");
+      goHome();
     } finally {
       setLoading(false);
     }
@@ -1224,6 +1219,14 @@ export default function App() {
     setApiMessages(newApiMessages);
     setDisplayMessages((prev) => [...prev, userMsgDisplay]);
     if (conversationId) saveMessage(conversationId, "agent", text);
+    const usageGate = await assertTraineeUsageAllowed(supabase, "message");
+    if (!usageGate.ok) {
+      setError(usageGate.error);
+      setApiMessages((prev) => prev.slice(0, -1));
+      setDisplayMessages((prev) => prev.slice(0, -1));
+      setInput(text);
+      return;
+    }
     setLoading(true);
     try {
       if (!client || !aim || !setting) throw new Error("Roleplay setup is incomplete.");
@@ -1379,7 +1382,6 @@ export default function App() {
         setConversationId(null);
         setDebriefOpen(false);
         setChallenge(null);
-        setError(null);
         setSessionRagLibraryId(null);
         setSessionRagBehaviorBrief(null);
       }
@@ -1671,6 +1673,8 @@ export default function App() {
               profile?.role !== "coach" && profile?.role !== "manager" ? enrolledLibraries : []
             }
             onStartGuideRoleplay={startGuideRoleplay}
+            startError={error}
+            startLoading={loading}
           />
         ) : (
           <ChatScreen
@@ -1693,7 +1697,7 @@ export default function App() {
             onMenuToggle={() => setSidebarOpen(true)}
             debriefOpen={debriefOpen}
             setDebriefOpen={setDebriefOpen}
-            callGemini={async (systemPrompt, messages) => (await callGemini(systemPrompt, messages)).text}
+            callGemini={callGemini}
             onSaveDebrief={(payload) => saveDebrief(payload as Record<string, unknown>)}
             ragLibraryId={
               sessionRagLibraryId &&

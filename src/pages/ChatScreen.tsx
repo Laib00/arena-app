@@ -9,6 +9,7 @@ import TypingIndicator from "../components/TypingIndicator";
 import AutoResizeTextarea from "../components/AutoResizeTextarea";
 import NotesPanel from "../components/NotesPanel";
 import PageHeader from "../components/PageHeader";
+import type { GeminiCallResult } from "../api";
 import type {
   AgentProfile,
   Aim,
@@ -39,7 +40,7 @@ type ChatScreenProps = {
   onMenuToggle?: () => void;
   debriefOpen: boolean;
   setDebriefOpen: (open: boolean) => void;
-  callGemini: (systemPrompt: string, messages: ChatMessage[]) => Promise<string>;
+  callGemini: (systemPrompt: string, messages: ChatMessage[]) => Promise<GeminiCallResult>;
   onSaveDebrief: (payload: unknown) => Promise<void> | void;
   /** Optional: live chat RAG for this session (from picker). */
   ragLibraryId?: string | null;

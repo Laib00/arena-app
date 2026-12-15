@@ -1,11 +1,18 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Link, matchPath, useLocation } from "react-router-dom";
+import { Link, matchPath, Navigate, useLocation } from "react-router-dom";
 import { supabase } from "../supabaseClient";
 import { appPath } from "../routes";
 import { NAVY, GOLD, inputStyle } from "../theme";
 import AdminShell, { type AdminNavKey } from "./AdminShell";
 import AdminUserDetail, { type SubscriptionPlan } from "./AdminUserDetail";
 import AdminPlansPanel from "./AdminPlansPanel";
+import {
+  blendedUsdPerMillionTokens,
+  buildPricingByModelId,
+  defaultChatPricing,
+  estimateUsdForTokens,
+  formatUsd,
+} from "./llmCost";
 
 type LlmModelRow = {
   id: string;
@@ -16,6 +23,8 @@ type LlmModelRow = {
   active: boolean;
   is_default: boolean;
   notes: string | null;
+  price_usd_per_million_input?: number | null;
+  price_usd_per_million_output?: number | null;
 };
 
 type ProfileRow = {
@@ -27,19 +36,12 @@ type ProfileRow = {
   subscription_plan_id: string | null;
 };
 
-type LimitsValue = {
-  max_upload_mb?: number;
-  max_documents_per_library?: number;
-  max_chunks_per_library?: number;
-};
-
 function navFromPath(pathname: string): AdminNavKey {
   if (matchPath({ path: appPath("/admin/models"), end: true }, pathname)) return "models";
   if (matchPath({ path: appPath("/admin/users"), end: true }, pathname)) return "users";
   if (matchPath({ path: appPath("/admin/plans"), end: true }, pathname)) return "plans";
   if (matchPath({ path: appPath("/admin/usage"), end: true }, pathname)) return "usage";
   if (matchPath({ path: appPath("/admin/libraries"), end: true }, pathname)) return "libraries";
-  if (matchPath({ path: appPath("/admin/limits"), end: true }, pathname)) return "limits";
   return "dashboard";
 }
 
@@ -78,12 +80,13 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
   const [models, setModels] = useState<LlmModelRow[]>([]);
   const [users, setUsers] = useState<ProfileRow[]>([]);
   const [userQuery, setUserQuery] = useState("");
-  const [limits, setLimits] = useState<LimitsValue>({});
   const [llmProvider, setLlmProvider] = useState("gemini");
   const [usageRows, setUsageRows] = useState<
     {
       id: string;
       user_id: string;
+      user_email: string | null;
+      user_name: string | null;
       client_name: string | null;
       tokens_input: number;
       tokens_output: number;
@@ -95,6 +98,8 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
     { id: string; title: string; error_message: string | null; library_id: string; created_at: string }[]
   >([]);
   const [health, setHealth] = useState<{ embeddings?: string; gemini?: string; supabase?: string }>({});
+
+  const [priceDraft, setPriceDraft] = useState<Record<string, { in: string; out: string }>>({});
 
   const [newModel, setNewModel] = useState({
     model_id: "",
@@ -136,15 +141,12 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
   }, []);
 
   const loadSettings = useCallback(async () => {
-    const { data, error: e } = await supabase.from("app_settings").select("key, value").in("key", ["llm", "limits"]);
+    const { data, error: e } = await supabase.from("app_settings").select("key, value").eq("key", "llm");
     if (e) throw new Error(e.message);
     for (const row of data || []) {
       if (row.key === "llm" && row.value && typeof row.value === "object") {
         const v = row.value as { provider?: string };
         if (v.provider) setLlmProvider(v.provider);
-      }
-      if (row.key === "limits" && row.value && typeof row.value === "object") {
-        setLimits(row.value as LimitsValue);
       }
     }
   }, []);
@@ -176,7 +178,7 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
   const loadPlans = useCallback(async () => {
     const { data, error: e } = await supabase
       .from("subscription_plans")
-      .select("id, slug, display_name, audience, limits, is_default, active")
+      .select("id, slug, display_name, audience, limits, is_default, active, sort_order")
       .eq("active", true)
       .order("audience")
       .order("sort_order");
@@ -195,13 +197,34 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
   }, []);
 
   const loadUsage = useCallback(async () => {
-    const { data, error: e } = await supabase
+    const { data: convs, error: e } = await supabase
       .from("conversations")
       .select("id, user_id, client_name, tokens_input, tokens_output, llm_model, started_at")
       .order("started_at", { ascending: false })
       .limit(100);
     if (e) throw new Error(e.message);
-    setUsageRows((data || []) as typeof usageRows);
+    const rows = convs || [];
+    const userIds = [...new Set(rows.map((r) => r.user_id).filter(Boolean))];
+    const profileById = new Map<string, { email: string | null; full_name: string | null }>();
+    if (userIds.length) {
+      const { data: profiles } = await supabase
+        .from("profiles")
+        .select("id, email, full_name")
+        .in("id", userIds);
+      for (const p of profiles || []) {
+        profileById.set(p.id, { email: p.email, full_name: p.full_name });
+      }
+    }
+    setUsageRows(
+      rows.map((r) => {
+        const prof = profileById.get(r.user_id);
+        return {
+          ...r,
+          user_email: prof?.email ?? null,
+          user_name: prof?.full_name ?? null,
+        };
+      }) as typeof usageRows
+    );
   }, []);
 
   const loadFailedDocs = useCallback(async () => {
@@ -264,9 +287,10 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
           await loadUsers();
         }
         if (active === "plans") await loadPlans();
-        if (active === "usage") await loadUsage();
+        if (active === "usage") {
+          await Promise.all([loadUsage(), loadModels()]);
+        }
         if (active === "libraries") await loadFailedDocs();
-        if (active === "limits") await loadSettings();
       } catch (e) {
         setError(e instanceof Error ? e.message : "Load failed");
       }
@@ -421,32 +445,141 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
     setOk("Role updated.");
   }
 
-  async function saveLimits(e: React.FormEvent) {
-    e.preventDefault();
-    const { error: err } = await supabase
-      .from("app_settings")
-      .upsert({ key: "limits", value: limits, updated_by: profileId }, { onConflict: "key" });
-    if (err) {
-      setError(err.message);
-      return;
-    }
-    setOk("Limits saved (enforce on server in a follow-up if not yet wired).");
-  }
-
   const filteredUsers = users.filter((u) => {
     const q = userQuery.trim().toLowerCase();
     if (!q) return true;
     return (u.email || "").toLowerCase().includes(q) || (u.full_name || "").toLowerCase().includes(q);
   });
 
+  const pricingByModelId = React.useMemo(() => buildPricingByModelId(models), [models]);
+  const chatPricingFallback = React.useMemo(() => defaultChatPricing(models), [models]);
+
   const usageTotals = usageRows.reduce(
     (acc, r) => {
       acc.in += Number(r.tokens_input) || 0;
       acc.out += Number(r.tokens_output) || 0;
+      const c =
+        estimateUsdForTokens(
+          r.llm_model,
+          Number(r.tokens_input) || 0,
+          Number(r.tokens_output) || 0,
+          pricingByModelId,
+          chatPricingFallback
+        ) ?? 0;
+      acc.usd += c;
       return acc;
     },
-    { in: 0, out: 0 }
+    { in: 0, out: 0, usd: 0 }
   );
+
+  const usageByModel = React.useMemo(() => {
+    const map = new Map<
+      string,
+      { model: string; sessions: number; tokens_in: number; tokens_out: number; usd: number }
+    >();
+    for (const r of usageRows) {
+      const key = r.llm_model || "(unknown)";
+      const cur = map.get(key) || { model: key, sessions: 0, tokens_in: 0, tokens_out: 0, usd: 0 };
+      cur.sessions += 1;
+      cur.tokens_in += Number(r.tokens_input) || 0;
+      cur.tokens_out += Number(r.tokens_output) || 0;
+      const est =
+        estimateUsdForTokens(
+          r.llm_model,
+          Number(r.tokens_input) || 0,
+          Number(r.tokens_output) || 0,
+          pricingByModelId,
+          chatPricingFallback
+        ) ?? 0;
+      cur.usd += est;
+      map.set(key, cur);
+    }
+    return [...map.values()].sort((a, b) => a.usd - b.usd);
+  }, [usageRows, pricingByModelId, chatPricingFallback]);
+
+  const chatModelsByListPrice = React.useMemo(() => {
+    return models
+      .filter((m) => m.purpose === "chat" || m.purpose === "debrief")
+      .map((m) => ({
+        ...m,
+        blended: blendedUsdPerMillionTokens(m),
+      }))
+      .filter((m) => m.blended != null)
+      .sort((a, b) => (a.blended ?? 0) - (b.blended ?? 0));
+  }, [models]);
+
+  const usageByUser = React.useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        user_id: string;
+        email: string;
+        name: string | null;
+        sessions: number;
+        tokens_in: number;
+        tokens_out: number;
+        usd: number;
+      }
+    >();
+    for (const r of usageRows) {
+      const key = r.user_id;
+      const label = r.user_email || r.user_id.slice(0, 8);
+      const cur = map.get(key) || {
+        user_id: key,
+        email: label,
+        name: r.user_name,
+        sessions: 0,
+        tokens_in: 0,
+        tokens_out: 0,
+        usd: 0,
+      };
+      cur.sessions += 1;
+      cur.tokens_in += Number(r.tokens_input) || 0;
+      cur.tokens_out += Number(r.tokens_output) || 0;
+      cur.usd +=
+        estimateUsdForTokens(
+          r.llm_model,
+          Number(r.tokens_input) || 0,
+          Number(r.tokens_output) || 0,
+          pricingByModelId,
+          chatPricingFallback
+        ) ?? 0;
+      map.set(key, cur);
+    }
+    return [...map.values()].sort((a, b) => b.usd - a.usd || b.tokens_in + b.tokens_out - (a.tokens_in + a.tokens_out));
+  }, [usageRows, pricingByModelId, chatPricingFallback]);
+
+  function priceDraftFor(m: LlmModelRow): { in: string; out: string } {
+    if (priceDraft[m.id]) return priceDraft[m.id];
+    return {
+      in: m.price_usd_per_million_input != null ? String(m.price_usd_per_million_input) : "",
+      out: m.price_usd_per_million_output != null ? String(m.price_usd_per_million_output) : "",
+    };
+  }
+
+  async function saveModelPricing(m: LlmModelRow) {
+    const d = priceDraftFor(m);
+    setError(null);
+    setOk(null);
+    const { error: e } = await supabase
+      .from("llm_models")
+      .update({
+        price_usd_per_million_input: d.in === "" ? null : Number(d.in),
+        price_usd_per_million_output: d.out === "" ? null : Number(d.out),
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", m.id);
+    if (e) {
+      setError(e.message);
+      return;
+    }
+    setOk(`Saved list prices for ${m.display_name}.`);
+    await loadModels();
+  }
+
+  if (matchPath({ path: appPath("/admin/limits"), end: true }, location.pathname)) {
+    return <Navigate to={appPath("/admin/plans")} replace />;
+  }
 
   return (
     <AdminShell active={active} onSignOut={onSignOut}>
@@ -458,7 +591,6 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
           {active === "plans" && "Plans (Tier 1–3)"}
           {active === "usage" && "Token usage"}
           {active === "libraries" && "Library support"}
-          {active === "limits" && "Platform limits"}
         </h1>
         <p style={{ margin: "0 0 20px", fontSize: 13, color: "#6B7280" }}>
           Signed in as {email || profileId}
@@ -550,8 +682,9 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
             )}
             <div style={card}>
               <div style={{ fontWeight: 700, marginBottom: 12 }}>Model catalog</div>
-              <p style={{ fontSize: 13, color: "#6B7280", marginTop: 0 }}>
-                Set one default per purpose. API keys stay in server <code>.env</code>.
+              <p style={{ fontSize: 13, color: "#6B7280", marginTop: 0, lineHeight: 1.55 }}>
+                Set one default per purpose. Enter <strong>list price USD per 1M tokens</strong> (from your provider pricing page) —
+                Usage uses these for cost estimates. API keys stay in <code>.env</code>.
               </p>
               <table style={{ width: "100%", fontSize: 13, borderCollapse: "collapse" }}>
                 <thead>
@@ -559,26 +692,68 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
                     <th style={{ padding: 8 }}>Name</th>
                     <th style={{ padding: 8 }}>Model ID</th>
                     <th style={{ padding: 8 }}>Purpose</th>
+                    <th style={{ padding: 8 }}>$ / 1M in</th>
+                    <th style={{ padding: 8 }}>$ / 1M out</th>
                     <th style={{ padding: 8 }} />
                   </tr>
                 </thead>
                 <tbody>
-                  {models.map((m) => (
-                    <tr key={m.id} style={{ borderBottom: "1px solid #EFEBE3" }}>
-                      <td style={{ padding: 8 }}>{m.display_name}</td>
-                      <td style={{ padding: 8, fontFamily: "monospace", fontSize: 12 }}>{m.model_id}</td>
-                      <td style={{ padding: 8 }}>{m.purpose}</td>
-                      <td style={{ padding: 8 }}>
-                        {m.is_default ? (
-                          <span style={{ color: "#2F5233", fontWeight: 700 }}>Default</span>
-                        ) : (
-                          <button type="button" style={btnPrimary} onClick={() => void setDefaultModel(m.id, m.purpose)}>
-                            Make default
+                  {models.map((m) => {
+                    const pd = priceDraftFor(m);
+                    return (
+                      <tr key={m.id} style={{ borderBottom: "1px solid #EFEBE3" }}>
+                        <td style={{ padding: 8 }}>{m.display_name}</td>
+                        <td style={{ padding: 8, fontFamily: "monospace", fontSize: 12 }}>{m.model_id}</td>
+                        <td style={{ padding: 8 }}>{m.purpose}</td>
+                        <td style={{ padding: 8 }}>
+                          <input
+                            type="number"
+                            step="0.001"
+                            min={0}
+                            style={{ ...inputStyle, width: 88, padding: "6px 8px", fontSize: 12 }}
+                            value={pd.in}
+                            onChange={(e) =>
+                              setPriceDraft((prev) => ({
+                                ...prev,
+                                [m.id]: { ...priceDraftFor(m), in: e.target.value },
+                              }))
+                            }
+                          />
+                        </td>
+                        <td style={{ padding: 8 }}>
+                          <input
+                            type="number"
+                            step="0.001"
+                            min={0}
+                            style={{ ...inputStyle, width: 88, padding: "6px 8px", fontSize: 12 }}
+                            value={pd.out}
+                            onChange={(e) =>
+                              setPriceDraft((prev) => ({
+                                ...prev,
+                                [m.id]: { ...priceDraftFor(m), out: e.target.value },
+                              }))
+                            }
+                          />
+                        </td>
+                        <td style={{ padding: 8, whiteSpace: "nowrap" }}>
+                          <button
+                            type="button"
+                            style={{ ...btnPrimary, marginRight: 6, marginBottom: 4 }}
+                            onClick={() => void saveModelPricing(m)}
+                          >
+                            Save $ rates
                           </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                          {m.is_default ? (
+                            <span style={{ color: "#2F5233", fontWeight: 700 }}>Default</span>
+                          ) : (
+                            <button type="button" style={btnPrimary} onClick={() => void setDefaultModel(m.id, m.purpose)}>
+                              Make default
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -688,31 +863,140 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
         )}
 
         {active === "usage" && (
-          <div style={card}>
-            <p style={{ marginTop: 0, fontSize: 13, color: "#6B7280" }}>
-              Last 100 conversations · totals (sample): {usageTotals.in} in / {usageTotals.out} out tokens
-            </p>
-            <table style={{ width: "100%", fontSize: 12, borderCollapse: "collapse" }}>
-              <thead>
-                <tr style={{ textAlign: "left", borderBottom: "1px solid #E2DFD6" }}>
-                  <th style={{ padding: 6 }}>Client</th>
-                  <th style={{ padding: 6 }}>In</th>
-                  <th style={{ padding: 6 }}>Out</th>
-                  <th style={{ padding: 6 }}>Model</th>
-                </tr>
-              </thead>
-              <tbody>
-                {usageRows.map((r) => (
-                  <tr key={r.id} style={{ borderBottom: "1px solid #EFEBE3" }}>
-                    <td style={{ padding: 6 }}>{r.client_name || r.id.slice(0, 8)}</td>
-                    <td style={{ padding: 6 }}>{r.tokens_input}</td>
-                    <td style={{ padding: 6 }}>{r.tokens_output}</td>
-                    <td style={{ padding: 6 }}>{r.llm_model || "—"}</td>
+          <>
+            <div style={card}>
+              <div style={{ fontWeight: 700, marginBottom: 8 }}>Cost by chat model (list price)</div>
+              <p style={{ margin: "0 0 12px", fontSize: 13, color: "#6B7280", lineHeight: 1.5 }}>
+                Estimated USD from token counts × rates on <strong>Models</strong>. Helps pick cheaper chat models (Lionel:
+                don&apos;t burn tokens on overkill models). <strong>Embedding</strong> ingest cost is not in conversation rows
+                yet. Last 100 sessions only.
+              </p>
+              {chatModelsByListPrice.length > 0 ? (
+                <p style={{ margin: "0 0 10px", fontSize: 13, color: NAVY }}>
+                  Cheapest chat list price (blended ~65% in / 35% out):{" "}
+                  <strong>{chatModelsByListPrice[0]?.display_name}</strong> (
+                  {formatUsd(chatModelsByListPrice[0]?.blended ?? null)} / 1M tokens at list rates)
+                </p>
+              ) : (
+                <p style={{ margin: "0 0 10px", fontSize: 12, color: "#7A2E3A" }}>
+                  Run <code>phase10_llm_model_pricing.sql</code> and set $/1M rates on Models.
+                </p>
+              )}
+              <table style={{ width: "100%", fontSize: 12, borderCollapse: "collapse", marginBottom: 8 }}>
+                <thead>
+                  <tr style={{ textAlign: "left", borderBottom: "1px solid #E2DFD6" }}>
+                    <th style={{ padding: 6 }}>Model used (sessions)</th>
+                    <th style={{ padding: 6 }}>Sessions</th>
+                    <th style={{ padding: 6 }}>Tokens in / out</th>
+                    <th style={{ padding: 6 }}>Est. cost</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {usageByModel.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} style={{ padding: 6, color: "#6B7280" }}>
+                        No usage yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    usageByModel.map((row) => (
+                      <tr key={row.model} style={{ borderBottom: "1px solid #EFEBE3" }}>
+                        <td style={{ padding: 6, fontFamily: "monospace", fontSize: 11 }}>{row.model}</td>
+                        <td style={{ padding: 6 }}>{row.sessions}</td>
+                        <td style={{ padding: 6 }}>
+                          {row.tokens_in} / {row.tokens_out}
+                        </td>
+                        <td style={{ padding: 6, fontWeight: 600 }}>{formatUsd(row.usd)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <div style={card}>
+              <div style={{ fontWeight: 700, marginBottom: 8 }}>Totals by trainee (this sample)</div>
+              <p style={{ margin: "0 0 12px", fontSize: 13, color: "#6B7280", lineHeight: 1.5 }}>
+                <strong>Trainee tier</strong> caps compare to token totals. Rows are grouped by <strong>trainee account</strong>{" "}
+                (email). Est. cost uses each session&apos;s <code>llm_model</code> and your Models price table.
+              </p>
+              {usageByUser.length === 0 ? (
+                <p style={{ margin: 0, fontSize: 13, color: "#6B7280" }}>No conversations yet.</p>
+              ) : (
+                <table style={{ width: "100%", fontSize: 12, borderCollapse: "collapse" }}>
+                  <thead>
+                    <tr style={{ textAlign: "left", borderBottom: "1px solid #E2DFD6" }}>
+                      <th style={{ padding: 6 }}>Trainee</th>
+                      <th style={{ padding: 6 }}>Sessions</th>
+                      <th style={{ padding: 6 }}>Tokens in</th>
+                      <th style={{ padding: 6 }}>Tokens out</th>
+                      <th style={{ padding: 6 }}>Est. cost</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {usageByUser.map((u) => (
+                      <tr key={u.user_id} style={{ borderBottom: "1px solid #EFEBE3" }}>
+                        <td style={{ padding: 6 }}>
+                          {u.email}
+                          {u.name && u.name !== u.email ? (
+                            <span style={{ color: "#6B7280" }}> · {u.name}</span>
+                          ) : null}
+                        </td>
+                        <td style={{ padding: 6 }}>{u.sessions}</td>
+                        <td style={{ padding: 6 }}>{u.tokens_in}</td>
+                        <td style={{ padding: 6 }}>{u.tokens_out}</td>
+                        <td style={{ padding: 6 }}>{formatUsd(u.usd)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+              <p style={{ margin: "12px 0 0", fontSize: 12, color: "#6B7280" }}>
+                Sample total (last 100 sessions): {usageTotals.in} in / {usageTotals.out} out · est.{" "}
+                <strong>{formatUsd(usageTotals.usd)}</strong>
+              </p>
+            </div>
+            <div style={card}>
+              <div style={{ fontWeight: 700, marginBottom: 8 }}>Recent sessions (detail)</div>
+              <table style={{ width: "100%", fontSize: 12, borderCollapse: "collapse" }}>
+                <thead>
+                  <tr style={{ textAlign: "left", borderBottom: "1px solid #E2DFD6" }}>
+                    <th style={{ padding: 6 }}>Trainee</th>
+                    <th style={{ padding: 6 }}>AI client</th>
+                    <th style={{ padding: 6 }}>In</th>
+                    <th style={{ padding: 6 }}>Out</th>
+                    <th style={{ padding: 6 }}>Model</th>
+                    <th style={{ padding: 6 }}>Est.</th>
+                    <th style={{ padding: 6 }}>Started</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {usageRows.map((r) => (
+                    <tr key={r.id} style={{ borderBottom: "1px solid #EFEBE3" }}>
+                      <td style={{ padding: 6 }}>{r.user_email || r.user_id.slice(0, 8)}</td>
+                      <td style={{ padding: 6 }}>{r.client_name || "—"}</td>
+                      <td style={{ padding: 6 }}>{r.tokens_input}</td>
+                      <td style={{ padding: 6 }}>{r.tokens_output}</td>
+                      <td style={{ padding: 6 }}>{r.llm_model || "—"}</td>
+                      <td style={{ padding: 6 }}>
+                        {formatUsd(
+                          estimateUsdForTokens(
+                            r.llm_model,
+                            Number(r.tokens_input) || 0,
+                            Number(r.tokens_output) || 0,
+                            pricingByModelId,
+                            chatPricingFallback
+                          )
+                        )}
+                      </td>
+                      <td style={{ padding: 6, whiteSpace: "nowrap" }}>
+                        {r.started_at ? new Date(r.started_at).toLocaleDateString() : "—"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
 
         {active === "libraries" && (
@@ -732,38 +1016,6 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
           </div>
         )}
 
-        {active === "limits" && (
-          <form style={card} onSubmit={saveLimits}>
-            <div style={{ fontWeight: 700, marginBottom: 12 }}>Global fallbacks (coach)</div>
-            <p style={{ fontSize: 12, color: "#6B7280", marginTop: 0 }}>
-              Used when a coach plan JSON omits a field. Per-coach caps are set under Plans.
-            </p>
-            <label style={{ display: "block", fontSize: 12, marginBottom: 6 }}>Max upload MB</label>
-            <input
-              type="number"
-              style={{ ...inputStyle, marginBottom: 12, maxWidth: 120 }}
-              value={limits.max_upload_mb ?? 25}
-              onChange={(e) => setLimits((p) => ({ ...p, max_upload_mb: Number(e.target.value) }))}
-            />
-            <label style={{ display: "block", fontSize: 12, marginBottom: 6 }}>Max documents per library</label>
-            <input
-              type="number"
-              style={{ ...inputStyle, marginBottom: 12, maxWidth: 120 }}
-              value={limits.max_documents_per_library ?? 50}
-              onChange={(e) => setLimits((p) => ({ ...p, max_documents_per_library: Number(e.target.value) }))}
-            />
-            <label style={{ display: "block", fontSize: 12, marginBottom: 6 }}>Max chunks per library</label>
-            <input
-              type="number"
-              style={{ ...inputStyle, marginBottom: 16, maxWidth: 120 }}
-              value={limits.max_chunks_per_library ?? 5000}
-              onChange={(e) => setLimits((p) => ({ ...p, max_chunks_per_library: Number(e.target.value) }))}
-            />
-            <button type="submit" style={btnPrimary}>
-              Save limits
-            </button>
-          </form>
-        )}
       </div>
     </AdminShell>
   );

@@ -405,6 +405,24 @@ function LibraryDetail({ profileId, libraryId }: { profileId: string; libraryId:
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const promptedUntitledRef = useRef(false);
   const autoEmbedAttemptedRef = useRef<string | null>(null);
+  const [planLimitHint, setPlanLimitHint] = useState<string | null>(null);
+
+  const refreshPlanLimitHint = useCallback(async () => {
+    const { data, error: rpcErr } = await supabase.rpc("get_coach_ingest_limits", { p_library_id: libraryId });
+    if (rpcErr || !data || typeof data !== "object") {
+      setPlanLimitHint(null);
+      return;
+    }
+    const row = data as {
+      plan_display_name?: string;
+      limits?: { max_documents_per_library?: number };
+      usage?: { library_documents?: number };
+    };
+    const name = row.plan_display_name || "Your plan";
+    const max = Number(row.limits?.max_documents_per_library) || 0;
+    const used = Number(row.usage?.library_documents) || 0;
+    setPlanLimitHint(`${name}: ${used} / ${max} documents in this library`);
+  }, [libraryId]);
 
   const loadDocuments = useCallback(async () => {
     setDocsLoading(true);
@@ -633,6 +651,10 @@ function LibraryDetail({ profileId, libraryId }: { profileId: string; libraryId:
     void load();
   }, [load]);
 
+  useEffect(() => {
+    void refreshPlanLimitHint();
+  }, [refreshPlanLimitHint, documents.length]);
+
   // Catch up once per library: older uploads with missing vectors.
   useEffect(() => {
     if (loading || !lib || embedding) return;
@@ -813,6 +835,14 @@ function LibraryDetail({ profileId, libraryId }: { profileId: string; libraryId:
     const chunks = chunkPastedText(body);
     if (chunks.length === 0) {
       setPasteError("Nothing to save after trimming.");
+      setSaving(false);
+      return;
+    }
+
+    const { checkCoachIngestAllowed } = await import("./checkIngestLimits");
+    const gate = await checkCoachIngestAllowed(supabase, libraryId, { newChunkCount: chunks.length });
+    if (!gate.ok) {
+      setPasteError(gate.error);
       setSaving(false);
       return;
     }
@@ -1507,9 +1537,14 @@ function LibraryDetail({ profileId, libraryId }: { profileId: string; libraryId:
                     }}
                   >
                     <div style={{ fontWeight: 700, marginBottom: 4, color: NAVY }}>Add material</div>
-                    <p style={{ margin: "0 0 12px", fontSize: 13, color: "#6B7280" }}>
+                    <p style={{ margin: "0 0 6px", fontSize: 13, color: "#6B7280" }}>
                       Upload, paste, or add a YouTube transcript.
                     </p>
+                    {planLimitHint ? (
+                      <p style={{ margin: "0 0 12px", fontSize: 12, color: NAVY, fontWeight: 600 }}>{planLimitHint}</p>
+                    ) : (
+                      <p style={{ margin: "0 0 12px", fontSize: 12, color: "#9CA3AF" }}>Loading plan limits…</p>
+                    )}
                     {addMaterialPanel}
                   </div>
 

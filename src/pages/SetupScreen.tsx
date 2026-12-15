@@ -896,6 +896,9 @@ type SetupScreenProps = {
   /** Active enrolled coach libraries — shown as a client-step option. */
   ragLibraries?: RagLibraryOption[];
   onStartGuideRoleplay?: (libraryId: string, grade: Grade) => void | Promise<void>;
+  /** Shown on home when practice could not start (e.g. monthly plan cap). */
+  startError?: string | null;
+  startLoading?: boolean;
 };
 
 export default function SetupScreen({
@@ -909,6 +912,8 @@ export default function SetupScreen({
   canStart, startRoleplay, onStartChallenge, recentSessions, onReplay, onExpandReplayList, onViewHistory,
   ragLibraries = [],
   onStartGuideRoleplay,
+  startError = null,
+  startLoading = false,
 }: SetupScreenProps) {
   const [modalOpen, setModalOpen] = useState(false);
   const [challengeModalOpen, setChallengeModalOpen] = useState(false);
@@ -951,6 +956,26 @@ export default function SetupScreen({
 
   return (
     <div className="arena-setup-wrap" style={{ maxWidth: 1040, margin: "0 auto", padding: "28px 24px 80px" }}>
+      {startError ? (
+        <div
+          role="alert"
+          style={{
+            marginBottom: 16,
+            padding: "12px 14px",
+            borderRadius: 10,
+            background: "#FCE4E4",
+            color: "#7A2E3A",
+            fontSize: 14,
+            lineHeight: 1.5,
+            border: "1px solid #e8b4b4",
+          }}
+        >
+          {startError}
+        </div>
+      ) : null}
+      {startLoading ? (
+        <p style={{ margin: "0 0 12px", fontSize: 13, color: "#6B7280" }}>Starting practice…</p>
+      ) : null}
       <header style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 24, marginBottom: 36, flexWrap: "wrap" }}>
         <div style={{ flex: "1 1 280px", minWidth: 0 }}>
           <div style={{ fontSize: 12, fontWeight: 700, color: GOLD, letterSpacing: 1.4, textTransform: "uppercase", marginBottom: 8 }}>
