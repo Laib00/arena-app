@@ -5,8 +5,9 @@
 //   LLM_PROVIDER      gemini | groq | deepseek | kimi  (default: gemini)
 //
 // Gemini:
-//   GEMINI_API_KEY      https://aistudio.google.com/apikey
-//   GEMINI_MODEL        default gemini-3.5-flash-lite
+//   GEMINI_API_KEY           https://aistudio.google.com/apikey
+//   GEMINI_MODEL             default gemini-3.5-flash-lite
+//   GEMINI_MAX_OUTPUT_TOKENS per-reply cap (default 1000, same as other providers)
 //
 // Groq:
 //   GROQ_API_KEY
@@ -157,10 +158,16 @@ async function callGemini(systemPrompt, contents, modelOverride) {
   throw lastErr;
 }
 
+function geminiMaxOutputTokens() {
+  const n = Number(process.env.GEMINI_MAX_OUTPUT_TOKENS);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 1000;
+}
+
 async function callGeminiOnce(apiKey, systemPrompt, contents, model) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
   const body = {
     contents,
+    generationConfig: { maxOutputTokens: geminiMaxOutputTokens() },
     ...(systemPrompt ? { systemInstruction: { parts: [{ text: systemPrompt }] } } : {}),
   };
 

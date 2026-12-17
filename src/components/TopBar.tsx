@@ -2,12 +2,15 @@ import { Menu } from "lucide-react";
 import { NAVY } from "../theme";
 import { ArenaLogo } from "./PageHeader";
 import type { UserProfile } from "../types/domain";
+import { UnreadBadge } from "../support/useSupportUnread";
 
 type TopBarProps = {
   profile: UserProfile | null;
   onSignOut: () => void;
   onTeamView: () => void;
   onHistoryView: () => void;
+  onHelpView: () => void;
+  helpUnread?: number;
   onPracticeRoomView?: () => void;
   onProfileView: () => void;
   onHomeView: () => void;
@@ -20,6 +23,8 @@ export default function TopBar({
   onSignOut,
   onTeamView,
   onHistoryView,
+  onHelpView,
+  helpUnread = 0,
   onPracticeRoomView,
   onProfileView,
   onHomeView,
@@ -57,6 +62,12 @@ export default function TopBar({
           </button>
         )}
         <button type="button" onClick={onHistoryView} className="arena-topbar-link">History</button>
+        <button type="button" onClick={onHelpView} className="arena-topbar-link">
+          <span style={{ position: "relative" }}>
+            Help
+            <UnreadBadge count={helpUnread} />
+          </span>
+        </button>
         {profile?.role === "manager" && (
           <button type="button" onClick={onTeamView} className="arena-topbar-link">Team</button>
         )}

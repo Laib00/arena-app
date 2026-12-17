@@ -1,10 +1,11 @@
 import React from "react";
 import { Link } from "react-router-dom";
-import { Activity, BookOpen, Gauge, LogOut, Settings, Users } from "lucide-react";
+import { Activity, BookOpen, Gauge, LifeBuoy, LogOut, Settings, Users } from "lucide-react";
 import { appPath } from "../routes";
 import { NAVY, CREAM, GOLD } from "../theme";
+import { UnreadBadge, useSupportUnread } from "../support/useSupportUnread";
 
-export type AdminNavKey = "dashboard" | "models" | "users" | "plans" | "usage" | "libraries";
+export type AdminNavKey = "dashboard" | "models" | "users" | "plans" | "usage" | "libraries" | "tickets";
 
 type Props = {
   active: AdminNavKey;
@@ -19,9 +20,11 @@ const navItems: { key: AdminNavKey; to: string; label: string; icon: typeof Acti
   { key: "plans", to: appPath("/admin/plans"), label: "Plans", icon: Settings },
   { key: "usage", to: appPath("/admin/usage"), label: "Usage", icon: Gauge },
   { key: "libraries", to: appPath("/admin/libraries"), label: "Libraries", icon: BookOpen },
+  { key: "tickets", to: appPath("/admin/tickets"), label: "Tickets", icon: LifeBuoy },
 ];
 
 export default function AdminShell({ active, onSignOut, children }: Props) {
+  const unread = useSupportUnread();
   return (
     <div
       style={{
@@ -70,7 +73,10 @@ export default function AdminShell({ active, onSignOut, children }: Props) {
                 }}
               >
                 <Icon size={18} />
-                {item.label}
+                <span style={{ position: "relative" }}>
+                  {item.label}
+                  {item.key === "tickets" && <UnreadBadge count={unread} />}
+                </span>
               </Link>
             );
           })}

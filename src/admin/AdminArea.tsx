@@ -6,6 +6,7 @@ import { NAVY, GOLD, inputStyle } from "../theme";
 import AdminShell, { type AdminNavKey } from "./AdminShell";
 import AdminUserDetail, { type SubscriptionPlan } from "./AdminUserDetail";
 import AdminPlansPanel from "./AdminPlansPanel";
+import AdminTickets from "./AdminTickets";
 import {
   blendedUsdPerMillionTokens,
   buildPricingByModelId,
@@ -45,6 +46,7 @@ function navFromPath(pathname: string): AdminNavKey {
   if (matchPath({ path: appPath("/admin/plans"), end: true }, pathname)) return "plans";
   if (matchPath({ path: appPath("/admin/usage"), end: true }, pathname)) return "usage";
   if (matchPath({ path: appPath("/admin/libraries"), end: true }, pathname)) return "libraries";
+  if (matchPath({ path: appPath("/admin/tickets"), end: true }, pathname)) return "tickets";
   return "dashboard";
 }
 
@@ -684,6 +686,7 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
           {active === "plans" && "Plans (Tier 1–3)"}
           {active === "usage" && "Token usage"}
           {active === "libraries" && "Library support"}
+          {active === "tickets" && "Tickets"}
         </h1>
         <p style={{ margin: "0 0 20px", fontSize: 13, color: "#6B7280" }}>
           Signed in as {email || profileId}
@@ -1190,6 +1193,8 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
             </div>
           </>
         )}
+
+        {active === "tickets" && <AdminTickets profileId={profileId} />}
 
         {active === "libraries" && (
           <div style={card}>

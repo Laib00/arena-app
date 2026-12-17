@@ -60,6 +60,8 @@ import SessionHistory from "./pages/SessionHistory";
 import PracticeRoom from "./pages/PracticeRoom";
 import CoachArea from "./coach/CoachArea";
 import AdminArea from "./admin/AdminArea";
+import SupportInbox from "./support/SupportInbox";
+import { useSupportUnread } from "./support/useSupportUnread";
 import type {
   AgentProfile,
   Aim,
@@ -257,6 +259,8 @@ export default function App() {
   const goProfile = () => navigate(appPath("/profile"));
   const goTeam = () => navigate(appPath("/team"));
   const goPracticeRoom = () => navigate(appPath("/practice-room"));
+  const goHelp = () => navigate(appPath("/help"));
+  const helpUnread = useSupportUnread();
   const goChat = (id: string) => navigate(appPath(`/chat/${id}`));
 
   const chatMatch = matchPath({ path: `${APP_BASE}/chat/:conversationId`, end: true }, location.pathname);
@@ -269,6 +273,7 @@ export default function App() {
   const isPracticeRoom = Boolean(
     matchPath({ path: `${APP_BASE}/practice-room`, end: true }, location.pathname)
   );
+  const isHelp = Boolean(matchPath({ path: `${APP_BASE}/help`, end: true }, location.pathname));
 
   const coachFromJwt = jwtSaysCoach(session);
   const coachIntentPending =
@@ -1554,7 +1559,7 @@ export default function App() {
     return (
       <AdminArea
         profileId={profile.id}
-        email={profile.email}
+        email={profile.email ?? null}
         onSignOut={() => supabase.auth.signOut()}
       />
     );
@@ -1622,6 +1627,15 @@ export default function App() {
     );
   }
 
+  if (isHelp) {
+    return (
+      <>
+        <ResponsiveStyles />
+        <SupportInbox profileId={profile.id} onBack={goHome} />
+      </>
+    );
+  }
+
   if (isProfile) {
     return (
       <>
@@ -1680,6 +1694,8 @@ export default function App() {
           onHistoryView={() => { goHistory(); setSidebarOpen(false); }}
           onPracticeRoomView={() => { goPracticeRoom(); setSidebarOpen(false); }}
           onTeamView={() => { goTeam(); setSidebarOpen(false); }}
+          onHelpView={() => { goHelp(); setSidebarOpen(false); }}
+          helpUnread={helpUnread}
           onSignOut={() => supabase.auth.signOut()}
         />
       </div>
@@ -1690,6 +1706,8 @@ export default function App() {
             onSignOut={() => supabase.auth.signOut()}
             onTeamView={goTeam}
             onHistoryView={goHistory}
+            onHelpView={goHelp}
+            helpUnread={helpUnread}
             onPracticeRoomView={goPracticeRoom}
             onProfileView={goProfile}
             onHomeView={goHome}

@@ -1,0 +1,171 @@
+import { useCallback, useEffect, useState } from "react";
+import { supabase } from "../supabaseClient";
+import { NAVY } from "../theme";
+import SupportThread from "../support/SupportThread";
+
+type Ticket = {
+  id: string;
+  user_id: string;
+  message: string;
+  status: "open" | "closed";
+  created_at: string;
+  admin_last_read_at: string | null;
+};
+
+type Person = {
+  id: string;
+  email: string | null;
+  full_name: string | null;
+  role: string;
+};
+
+type Props = {
+  profileId: string;
+};
+
+export default function AdminTickets({ profileId }: Props) {
+  const [tickets, setTickets] = useState<Ticket[]>([]);
+  const [people, setPeople] = useState<Record<string, Person>>({});
+  const [filter, setFilter] = useState<"open" | "all">("open");
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    let query = supabase
+      .from("support_tickets")
+      .select("id, user_id, message, status, created_at, admin_last_read_at")
+      .order("created_at", { ascending: false })
+      .limit(100);
+    if (filter === "open") query = query.eq("status", "open");
+    const { data, error: e } = await query;
+    if (e) throw new Error(e.message);
+    const rows = (data || []) as Ticket[];
+    setTickets(rows);
+    const ids = [...new Set(rows.map((t) => t.user_id))];
+    if (ids.length === 0) {
+      setPeople({});
+      return;
+    }
+    const { data: profiles, error: pErr } = await supabase
+      .from("profiles")
+      .select("id, email, full_name, role")
+      .in("id", ids);
+    if (pErr) throw new Error(pErr.message);
+    const map: Record<string, Person> = {};
+    for (const p of (profiles || []) as Person[]) map[p.id] = p;
+    setPeople(map);
+  }, [filter]);
+
+  useEffect(() => {
+    void load().catch((e: unknown) => {
+      const msg = e instanceof Error ? e.message : "Couldn't load tickets.";
+      setError(
+        /support_ticket_messages|support_send_message|schema cache|does not exist/i.test(msg)
+          ? "Run supabase/phase13_support_chat.sql in the Supabase SQL editor, then refresh."
+          : msg
+      );
+    });
+  }, [load]);
+
+  const open = tickets.find((t) => t.id === openId) || null;
+  const person = open ? people[open.user_id] : undefined;
+  const who = person?.full_name || person?.email || "User";
+
+  return (
+    <div style={card}>
+      {open ? (
+        <>
+          <button type="button" onClick={() => setOpenId(null)} style={backBtn}>
+            ← All tickets
+          </button>
+          <div style={{ fontWeight: 700, margin: "8px 0 4px" }}>{who}</div>
+          <div style={{ fontSize: 12, color: "#6B7280", marginBottom: 12 }}>
+            {person?.role || "user"}
+            {person?.email ? ` · ${person.email}` : ""}
+          </div>
+          <SupportThread
+            ticketId={open.id}
+            profileId={profileId}
+            status={open.status}
+            canClose
+            peerLabel={who}
+            onStatus={(status) =>
+              setTickets((rows) => rows.map((t) => (t.id === open.id ? { ...t, status } : t)))
+            }
+          />
+        </>
+      ) : (
+        <>
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "center", marginBottom: 12 }}>
+            <div style={{ fontWeight: 700 }}>Chats with coaches and trainees</div>
+            <select
+              value={filter}
+              onChange={(e) => setFilter(e.target.value === "all" ? "all" : "open")}
+              style={{ padding: "6px 8px", borderRadius: 8, border: "1px solid #E2DFD6", fontFamily: "inherit" }}
+            >
+              <option value="open">Open</option>
+              <option value="all">All</option>
+            </select>
+          </div>
+          {error && <p style={{ color: "#7A2E3A", fontSize: 13 }}>{error}</p>}
+          {tickets.length === 0 && !error ? (
+            <p style={{ margin: 0, fontSize: 13, color: "#6B7280" }}>No {filter === "open" ? "open " : ""}tickets.</p>
+          ) : (
+            <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
+              {tickets.map((t) => {
+                const p = people[t.user_id];
+                const name = p?.full_name || p?.email || t.user_id;
+                const unread = t.status === "open" && !t.admin_last_read_at;
+                return (
+                  <li key={t.id} style={{ borderTop: "1px solid #EFEBE3" }}>
+                    <button type="button" onClick={() => setOpenId(t.id)} style={rowBtn}>
+                      <span style={{ fontWeight: 700 }}>
+                        {name}
+                        {unread ? " · new" : ""}
+                      </span>
+                      <span style={{ fontSize: 14 }}>{t.message}</span>
+                      <span style={{ fontSize: 12, color: "#6B7280" }}>
+                        {p?.role || "user"} · {new Date(t.created_at).toLocaleString()} · {t.status}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+const card: React.CSSProperties = {
+  background: "#fff",
+  border: "1px solid #E2DFD6",
+  borderRadius: 12,
+  padding: 18,
+};
+
+const backBtn: React.CSSProperties = {
+  background: "none",
+  border: "none",
+  color: NAVY,
+  fontWeight: 700,
+  cursor: "pointer",
+  padding: 0,
+  fontFamily: "inherit",
+};
+
+const rowBtn: React.CSSProperties = {
+  width: "100%",
+  textAlign: "left",
+  background: "none",
+  border: "none",
+  padding: "12px 0",
+  cursor: "pointer",
+  fontFamily: "inherit",
+  color: NAVY,
+  display: "flex",
+  flexDirection: "column",
+  gap: 4,
+};

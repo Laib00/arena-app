@@ -18,6 +18,7 @@ import {
   type CoachProfileRow,
 } from "./coachProfile";
 import SessionHistory from "../pages/SessionHistory";
+import SupportInbox from "../support/SupportInbox";
 import type { UserProfile } from "../types/domain";
 
 type KnowledgeLibraryRow = {
@@ -2054,20 +2055,25 @@ export default function CoachArea({ profileId, fullName, email, onSignOut }: Pro
     matchPath({ path: `${APP_BASE}/coach/students`, end: true }, path) || studentPractice
   );
   const onProfile = Boolean(matchPath({ path: `${APP_BASE}/coach/profile`, end: true }, path));
+  const onHelp = Boolean(matchPath({ path: `${APP_BASE}/coach/help`, end: true }, path));
   const navActive: CoachNavKey = !profileReady
     ? "setup"
-    : onProfile
-      ? "profile"
-      : onStudents
-        ? "students"
-        : onLibraries
-          ? "libraries"
-          : "home";
+    : onHelp
+      ? "help"
+      : onProfile
+        ? "profile"
+        : onStudents
+          ? "students"
+          : onLibraries
+            ? "libraries"
+            : "home";
 
   const breadcrumb = !profileReady
     ? "Profile setup"
-    : onProfile
-      ? "Profile"
+    : onHelp
+      ? "Help"
+      : onProfile
+        ? "Profile"
       : studentPractice
         ? "Student practice"
         : onStudents
@@ -2112,6 +2118,8 @@ export default function CoachArea({ profileId, fullName, email, onSignOut }: Pro
     );
   } else if (matchPath({ path: `${APP_BASE}/coach/students`, end: true }, path)) {
     body = <CoachStudents profileId={profileId} />;
+  } else if (onHelp) {
+    body = <SupportInbox profileId={profileId} />;
   } else if (onProfile) {
     body = (
       <CoachProfileForm

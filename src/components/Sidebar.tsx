@@ -4,6 +4,7 @@ import { NAVY, GOLD } from "../theme";
 import { industryLabel } from "../agentWorkspaces";
 import GradeBadge from "./GradeBadge";
 import type { Industry, OpenConversation, UserProfile } from "../types/domain";
+import { UnreadBadge } from "../support/useSupportUnread";
 
 type SidebarProps = {
   openConversations: OpenConversation[];
@@ -19,6 +20,8 @@ type SidebarProps = {
   onHistoryView: () => void;
   onPracticeRoomView?: () => void;
   onTeamView: () => void;
+  onHelpView: () => void;
+  helpUnread?: number;
   onSignOut: () => void;
 };
 
@@ -36,6 +39,8 @@ export default function Sidebar({
   onHistoryView,
   onPracticeRoomView,
   onTeamView,
+  onHelpView,
+  helpUnread = 0,
   onSignOut,
 }: SidebarProps) {
   const [pendingRemove, setPendingRemove] = useState<OpenConversation | null>(null);
@@ -79,6 +84,26 @@ export default function Sidebar({
               style={{ display: "block", flexShrink: 0 }}
             />
             <span style={{ fontFamily: "Georgia, serif", fontSize: 15, letterSpacing: 0.5 }}>Arena</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => navAction(onHelpView)}
+            style={{
+              background: "rgba(255,255,255,0.08)",
+              border: "none",
+              color: "#fff",
+              borderRadius: 8,
+              padding: "6px 10px",
+              fontSize: 12,
+              fontWeight: 700,
+              cursor: "pointer",
+              fontFamily: "inherit",
+            }}
+          >
+            <span style={{ position: "relative" }}>
+              Help
+              <UnreadBadge count={helpUnread} />
+            </span>
           </button>
           <button
             onClick={onClose}
@@ -160,6 +185,12 @@ export default function Sidebar({
         )}
         <button type="button" className="arena-sidebar-nav-btn" onClick={() => navAction(onHistoryView)}>
           My History
+        </button>
+        <button type="button" className="arena-sidebar-nav-btn" onClick={() => navAction(onHelpView)}>
+          <span style={{ position: "relative" }}>
+            Help
+            <UnreadBadge count={helpUnread} />
+          </span>
         </button>
         {profile?.role === "manager" && (
           <button type="button" className="arena-sidebar-nav-btn" onClick={() => navAction(onTeamView)}>

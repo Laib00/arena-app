@@ -1,10 +1,11 @@
 import React from "react";
 import { Link } from "react-router-dom";
-import { BookOpen, LayoutDashboard, LogOut, UserRound, Users } from "lucide-react";
+import { BookOpen, LayoutDashboard, LifeBuoy, LogOut, UserRound, Users } from "lucide-react";
 import { appPath } from "../routes";
 import { NAVY, CREAM, GOLD } from "../theme";
+import { UnreadBadge, useSupportUnread } from "../support/useSupportUnread";
 
-export type CoachNavKey = "home" | "libraries" | "students" | "profile" | "setup";
+export type CoachNavKey = "home" | "libraries" | "students" | "profile" | "help" | "setup";
 
 type Props = {
   active: CoachNavKey;
@@ -19,6 +20,7 @@ const navItems: { key: CoachNavKey; to: string; label: string; icon: typeof Layo
   { key: "libraries", to: appPath("/coach/libraries"), label: "Libraries", icon: BookOpen },
   { key: "students", to: appPath("/coach/students"), label: "Students", icon: Users },
   { key: "profile", to: appPath("/coach/profile"), label: "Profile", icon: UserRound },
+  { key: "help", to: appPath("/coach/help"), label: "Help", icon: LifeBuoy },
 ];
 
 export default function CoachShell({
@@ -28,6 +30,7 @@ export default function CoachShell({
   breadcrumb,
   children,
 }: Props) {
+  const unread = useSupportUnread();
   const items = setupOnly
     ? [{ key: "setup" as const, to: appPath("/coach"), label: "Profile setup", icon: UserRound }]
     : navItems;
@@ -92,7 +95,10 @@ export default function CoachShell({
                 }}
               >
                 <Icon size={16} aria-hidden />
-                {item.label}
+                <span style={{ position: "relative" }}>
+                  {item.label}
+                  {item.key === "help" && <UnreadBadge count={unread} />}
+                </span>
               </Link>
             );
           })}

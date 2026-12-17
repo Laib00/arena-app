@@ -5,8 +5,36 @@ import { supabase } from "../supabaseClient";
 import { appPath } from "../routes";
 import { NAVY, ACCENT as GOLD, CREAM } from "../theme";
 
+const LOGIN_TIMEOUT_MS = 20_000;
+
+function withTimeout<T>(promise: PromiseLike<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(
+        new Error(
+          `${label} timed out after ${Math.round(ms / 1000)}s. Check your connection to Supabase and try again.`
+        )
+      );
+    }, ms);
+    Promise.resolve(promise).then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 async function profileIsAdmin(userId: string): Promise<boolean> {
-  const { data, error } = await supabase.from("profiles").select("role").eq("id", userId).maybeSingle();
+  const { data, error } = await withTimeout(
+    supabase.from("profiles").select("role").eq("id", userId).maybeSingle(),
+    LOGIN_TIMEOUT_MS,
+    "Admin role check"
+  );
   if (error || !data) return false;
   return data.role === "admin";
 }
@@ -23,15 +51,24 @@ export default function AdminAuth() {
     void supabase.auth.getSession().then(async ({ data }) => {
       const session = data.session;
       if (cancelled || !session?.user?.id) return;
-      if (await profileIsAdmin(session.user.id)) {
-        navigate(appPath("/admin"), { replace: true });
+      try {
+        if (await profileIsAdmin(session.user.id)) {
+          if (!cancelled) navigate(appPath("/admin"), { replace: true });
+        }
+      } catch {
+        /* ignore auto-redirect failures; user can log in manually */
       }
     });
-    const { data: sub } = supabase.auth.onAuthStateChange(async (_event, session) => {
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      // Don't block the login button on background role checks.
       if (!session?.user?.id) return;
-      if (await profileIsAdmin(session.user.id)) {
-        navigate(appPath("/admin"), { replace: true });
-      }
+      void profileIsAdmin(session.user.id)
+        .then((ok) => {
+          if (!cancelled && ok) navigate(appPath("/admin"), { replace: true });
+        })
+        .catch(() => {
+          /* ignore */
+        });
     });
     return () => {
       cancelled = true;
@@ -44,7 +81,11 @@ export default function AdminAuth() {
     setError(null);
     setLoading(true);
     try {
-      const { data, error: signErr } = await supabase.auth.signInWithPassword({ email, password });
+      const { data, error: signErr } = await withTimeout(
+        supabase.auth.signInWithPassword({ email, password }),
+        LOGIN_TIMEOUT_MS,
+        "Login"
+      );
       if (signErr) throw signErr;
       const uid = data.user?.id;
       if (!uid) throw new Error("Login succeeded but no user id.");
@@ -55,7 +96,12 @@ export default function AdminAuth() {
       }
       navigate(appPath("/admin"), { replace: true });
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Unable to log in.");
+      const msg = err instanceof Error ? err.message : "Unable to log in.";
+      setError(
+        /failed to fetch|networkerror|timed out/i.test(msg)
+          ? `${msg} Your browser reached Supabase earlier, but auth/profile is slow or blocked — retry, disable VPN/extensions, or confirm the project is Active.`
+          : msg
+      );
     } finally {
       setLoading(false);
     }
