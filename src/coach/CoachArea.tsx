@@ -2137,6 +2137,7 @@ export default function CoachArea({ profileId, fullName, email, onSignOut }: Pro
   return (
     <CoachShell
       active={navActive}
+      profileId={profileId}
       onSignOut={onSignOut}
       setupOnly={!profileReady && !profileLoading}
       breadcrumb={profileLoading ? undefined : breadcrumb}

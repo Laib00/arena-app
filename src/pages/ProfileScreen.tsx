@@ -12,6 +12,7 @@ import { STUDENT_GRADE_OPTIONS, TARGET_PATHS, isStudentGrade } from "../data/edu
 import { packLabel } from "../data/practicePack";
 import { ENABLE_FINANCIAL_PLANNING } from "../data/personas";
 import PageHeader from "../components/PageHeader";
+import { useCurrentPlan } from "../plans/useCurrentPlan";
 import type { AgentProfile, DiscType, PracticePack, StudentGrade, UserProfile } from "../types/domain";
 import type { SalesIndustry } from "../agentWorkspaces";
 
@@ -88,6 +89,7 @@ export default function ProfileScreen({
   onComplete?: () => void;
 }) {
   const isOnboarding = mode === "onboarding";
+  const planName = useCurrentPlan(isOnboarding ? null : profile?.id, profile?.role);
   const isEducation = practicePack === "education";
   const needsIndustryStep = isOnboarding && ENABLE_FINANCIAL_PLANNING && !isEducation && Boolean(onIndustryChange);
 
@@ -272,6 +274,11 @@ export default function ProfileScreen({
           {pageSub && (
             <p style={{ margin: "10px 0 0", fontSize: 14, color: "#7A746A", lineHeight: 1.5 }}>
               {pageSub}
+            </p>
+          )}
+          {planName && (
+            <p style={{ margin: "8px 0 0", fontSize: 14, fontWeight: 700, color: NAVY }}>
+              Current plan: {planName}
             </p>
           )}
         </header>

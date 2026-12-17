@@ -5,6 +5,7 @@ import { industryLabel } from "../agentWorkspaces";
 import GradeBadge from "./GradeBadge";
 import type { Industry, OpenConversation, UserProfile } from "../types/domain";
 import { UnreadBadge } from "../support/useSupportUnread";
+import { useCurrentPlan } from "../plans/useCurrentPlan";
 
 type SidebarProps = {
   openConversations: OpenConversation[];
@@ -46,6 +47,7 @@ export default function Sidebar({
   onSignOut,
 }: SidebarProps) {
   const [pendingRemove, setPendingRemove] = useState<OpenConversation | null>(null);
+  const planName = useCurrentPlan(profile?.id, profile?.role);
 
   function navAction(action: () => void) {
     onClose();
@@ -120,6 +122,11 @@ export default function Sidebar({
             <X size={18} />
           </button>
         </div>
+        {planName && (
+          <div style={{ marginTop: 10, fontSize: 12, fontWeight: 700, color: "rgba(255,255,255,0.78)" }}>
+            Plan · {planName}
+          </div>
+        )}
       </div>
 
       <div style={{ padding: "0 16px 8px", fontSize: 11, fontWeight: 700, color: "rgba(255,255,255,0.45)", textTransform: "uppercase", letterSpacing: 0.6, flexShrink: 0 }}>
@@ -180,6 +187,7 @@ export default function Sidebar({
           <div className="arena-sidebar-nav-user">
             {profile.full_name || profile.email}
             {profile.role === "manager" && <span style={{ color: GOLD, fontWeight: 700 }}> · Manager</span>}
+            {planName && <div style={{ fontSize: 12, fontWeight: 600, opacity: 0.8, marginTop: 2 }}>Plan · {planName}</div>}
           </div>
         )}
         <button type="button" className="arena-sidebar-nav-btn" onClick={() => navAction(onProfileView)}>

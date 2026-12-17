@@ -4,11 +4,13 @@ import { BookOpen, LayoutDashboard, LifeBuoy, LogOut, UserRound, Users } from "l
 import { appPath } from "../routes";
 import { NAVY, CREAM, GOLD } from "../theme";
 import { UnreadBadge, useSupportUnread } from "../support/useSupportUnread";
+import { useCurrentPlan } from "../plans/useCurrentPlan";
 
 export type CoachNavKey = "home" | "libraries" | "students" | "profile" | "help" | "setup";
 
 type Props = {
   active: CoachNavKey;
+  profileId: string;
   onSignOut: () => void;
   setupOnly?: boolean;
   breadcrumb?: string;
@@ -25,12 +27,14 @@ const navItems: { key: CoachNavKey; to: string; label: string; icon: typeof Layo
 
 export default function CoachShell({
   active,
+  profileId,
   onSignOut,
   setupOnly = false,
   breadcrumb,
   children,
 }: Props) {
   const unread = useSupportUnread();
+  const planName = useCurrentPlan(profileId, "coach");
   const helpNote = unread.chats.length === 1
     ? unread.chats[0].label
     : unread.chats.length > 1
@@ -78,6 +82,21 @@ export default function CoachShell({
         >
           Coach workspace
         </div>
+        {planName && (
+          <div
+            style={{
+              margin: "0 0 16px",
+              padding: "8px 10px",
+              borderRadius: 8,
+              background: "rgba(255,255,255,0.08)",
+            }}
+          >
+            <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase", color: "rgba(255,255,255,0.5)" }}>
+              Current plan
+            </div>
+            <div style={{ marginTop: 2, fontSize: 13, fontWeight: 700 }}>{planName}</div>
+          </div>
+        )}
         <nav style={{ display: "flex", flexDirection: "column", gap: 4, flex: 1 }}>
           {items.map((item) => {
             const Icon = item.icon;

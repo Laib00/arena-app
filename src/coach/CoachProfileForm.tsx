@@ -14,6 +14,7 @@ import {
 } from "./coachProfile";
 import { removeCoachAvatar, resolveAvatarUrl, uploadCoachAvatar } from "./coachAvatar";
 import CoachProfilePreview, { type PreviewModel } from "./CoachProfilePreview";
+import { useCurrentPlan } from "../plans/useCurrentPlan";
 
 type ProfileDraft = {
   displayName: string;
@@ -172,6 +173,7 @@ export default function CoachProfileForm({
   onSaved,
   onContinue,
 }: Props) {
+  const planName = useCurrentPlan(profileId, "coach");
   const draft = typeof window !== "undefined" ? readDraft(profileId) : null;
 
   const [displayName, setDisplayName] = useState(
@@ -441,6 +443,11 @@ export default function CoachProfileForm({
           ? "Introduce yourself to your trainees. You can add experience and credentials anytime from your dashboard."
           : "This is how trainees will evaluate whether you’re the right coach for them."}
       </p>
+      {planName && (
+        <p style={{ fontSize: 14, fontWeight: 700, color: NAVY, margin: "0 0 12px" }}>
+          Current plan: {planName}
+        </p>
+      )}
       {draftNote ? (
         <p style={{ fontSize: 13, color: GOLD, margin: "0 0 18px", fontWeight: 600 }}>{draftNote}</p>
       ) : (

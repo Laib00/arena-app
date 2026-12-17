@@ -3,6 +3,7 @@ import { NAVY } from "../theme";
 import { ArenaLogo } from "./PageHeader";
 import type { UserProfile } from "../types/domain";
 import { UnreadBadge } from "../support/useSupportUnread";
+import { useCurrentPlan } from "../plans/useCurrentPlan";
 
 type TopBarProps = {
   profile: UserProfile | null;
@@ -33,6 +34,7 @@ export default function TopBar({
   onMenuToggle,
   onProgressClick,
 }: TopBarProps) {
+  const planName = useCurrentPlan(profile?.id, profile?.role);
   const initials = (profile?.full_name || profile?.email || "?")
     .split(/\s+/)
     .filter(Boolean)
@@ -77,6 +79,11 @@ export default function TopBar({
         </button>
         {profile?.role === "manager" && (
           <button type="button" onClick={onTeamView} className="arena-topbar-link">Team</button>
+        )}
+        {planName && (
+          <span className="arena-topbar-link" style={{ cursor: "default", fontWeight: 700, color: "#6B7280" }}>
+            Plan · {planName}
+          </span>
         )}
         <button
           type="button"
