@@ -11,6 +11,7 @@ type TopBarProps = {
   onHistoryView: () => void;
   onHelpView: () => void;
   helpUnread?: number;
+  helpNote?: string;
   onPracticeRoomView?: () => void;
   onProfileView: () => void;
   onHomeView: () => void;
@@ -25,6 +26,7 @@ export default function TopBar({
   onHistoryView,
   onHelpView,
   helpUnread = 0,
+  helpNote = "",
   onPracticeRoomView,
   onProfileView,
   onHomeView,
@@ -63,8 +65,13 @@ export default function TopBar({
         )}
         <button type="button" onClick={onHistoryView} className="arena-topbar-link">History</button>
         <button type="button" onClick={onHelpView} className="arena-topbar-link">
-          <span style={{ position: "relative" }}>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, maxWidth: 280 }}>
             Help
+            {helpNote && (
+              <span style={{ fontWeight: 500, color: "#7A2E3A", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 180 }}>
+                {helpNote}
+              </span>
+            )}
             <UnreadBadge count={helpUnread} />
           </span>
         </button>

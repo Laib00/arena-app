@@ -1695,7 +1695,8 @@ export default function App() {
           onPracticeRoomView={() => { goPracticeRoom(); setSidebarOpen(false); }}
           onTeamView={() => { goTeam(); setSidebarOpen(false); }}
           onHelpView={() => { goHelp(); setSidebarOpen(false); }}
-          helpUnread={helpUnread}
+          helpUnread={helpUnread.count}
+          helpNote={helpUnread.chats.length === 1 ? helpUnread.chats[0].label : helpUnread.chats.length > 1 ? `${helpUnread.chats.length} chats` : ""}
           onSignOut={() => supabase.auth.signOut()}
         />
       </div>
@@ -1707,7 +1708,8 @@ export default function App() {
             onTeamView={goTeam}
             onHistoryView={goHistory}
             onHelpView={goHelp}
-            helpUnread={helpUnread}
+            helpUnread={helpUnread.count}
+            helpNote={helpUnread.chats.length === 1 ? helpUnread.chats[0].label : helpUnread.chats.length > 1 ? `${helpUnread.chats.length} chats` : ""}
             onPracticeRoomView={goPracticeRoom}
             onProfileView={goProfile}
             onHomeView={goHome}

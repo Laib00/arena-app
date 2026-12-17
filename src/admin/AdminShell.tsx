@@ -75,7 +75,7 @@ export default function AdminShell({ active, onSignOut, children }: Props) {
                 <Icon size={18} />
                 <span style={{ position: "relative" }}>
                   {item.label}
-                  {item.key === "tickets" && <UnreadBadge count={unread} />}
+                  {item.key === "tickets" && <UnreadBadge count={unread.count} />}
                 </span>
               </Link>
             );

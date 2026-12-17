@@ -22,6 +22,7 @@ type SidebarProps = {
   onTeamView: () => void;
   onHelpView: () => void;
   helpUnread?: number;
+  helpNote?: string;
   onSignOut: () => void;
 };
 
@@ -41,6 +42,7 @@ export default function Sidebar({
   onTeamView,
   onHelpView,
   helpUnread = 0,
+  helpNote = "",
   onSignOut,
 }: SidebarProps) {
   const [pendingRemove, setPendingRemove] = useState<OpenConversation | null>(null);
@@ -100,8 +102,13 @@ export default function Sidebar({
               fontFamily: "inherit",
             }}
           >
-            <span style={{ position: "relative" }}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
               Help
+              {helpNote && (
+                <span style={{ fontWeight: 500, maxWidth: 70, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {helpNote}
+                </span>
+              )}
               <UnreadBadge count={helpUnread} />
             </span>
           </button>
@@ -187,8 +194,13 @@ export default function Sidebar({
           My History
         </button>
         <button type="button" className="arena-sidebar-nav-btn" onClick={() => navAction(onHelpView)}>
-          <span style={{ position: "relative" }}>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             Help
+            {helpNote && (
+              <span style={{ fontWeight: 500, maxWidth: 120, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {helpNote}
+              </span>
+            )}
             <UnreadBadge count={helpUnread} />
           </span>
         </button>

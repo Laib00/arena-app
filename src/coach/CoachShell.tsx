@@ -31,6 +31,11 @@ export default function CoachShell({
   children,
 }: Props) {
   const unread = useSupportUnread();
+  const helpNote = unread.chats.length === 1
+    ? unread.chats[0].label
+    : unread.chats.length > 1
+      ? `${unread.chats.length} chats`
+      : "";
   const items = setupOnly
     ? [{ key: "setup" as const, to: appPath("/coach"), label: "Profile setup", icon: UserRound }]
     : navItems;
@@ -97,7 +102,12 @@ export default function CoachShell({
                 <Icon size={16} aria-hidden />
                 <span style={{ position: "relative" }}>
                   {item.label}
-                  {item.key === "help" && <UnreadBadge count={unread} />}
+                  {item.key === "help" && helpNote && (
+                    <span style={{ fontWeight: 500, opacity: 0.85, maxWidth: 90, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {helpNote}
+                    </span>
+                  )}
+                  {item.key === "help" && <UnreadBadge count={unread.count} />}
                 </span>
               </Link>
             );

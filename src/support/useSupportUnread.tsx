@@ -44,28 +44,30 @@ export function unreadByTicket(
   return counts;
 }
 
-export function useSupportUnread(): number {
-  const [count, setCount] = useState(0);
+export type UnreadChat = { id: string; label: string; count: number };
+
+export function useSupportUnread(): { count: number; chats: UnreadChat[] } {
+  const [state, setState] = useState<{ count: number; chats: UnreadChat[] }>({ count: 0, chats: [] });
 
   const load = useCallback(async () => {
     const { data: sessionData } = await supabase.auth.getSession();
     const viewerId = sessionData.session?.user?.id;
     if (!viewerId) {
-      setCount(0);
+      setState({ count: 0, chats: [] });
       return;
     }
     const { data: me } = await supabase.from("profiles").select("role").eq("id", viewerId).maybeSingle();
     const isAdmin = me?.role === "admin";
     let ticketQuery = supabase
       .from("support_tickets")
-      .select("id, user_id, status, user_last_read_at, admin_last_read_at")
+      .select("id, user_id, message, status, user_last_read_at, admin_last_read_at")
       .eq("status", "open");
     if (!isAdmin) ticketQuery = ticketQuery.eq("user_id", viewerId);
     const { data: tickets, error } = await ticketQuery;
     if (error || !tickets) return;
-    const rows = tickets as TicketRead[];
+    const rows = tickets as (TicketRead & { message?: string })[];
     if (rows.length === 0) {
-      setCount(0);
+      setState({ count: 0, chats: [] });
       return;
     }
     const { data: messages, error: messageError } = await supabase
@@ -74,7 +76,13 @@ export function useSupportUnread(): number {
       .in("ticket_id", rows.map((t) => t.id));
     if (messageError || !messages) return;
     const counts = unreadByTicket(rows, messages as MessageStamp[], viewerId, isAdmin);
-    setCount(Object.values(counts).reduce((sum, n) => sum + n, 0));
+    const chats = rows
+      .filter((t) => counts[t.id])
+      .map((t) => ({ id: t.id, label: t.message || "Help chat", count: counts[t.id] }));
+    setState({
+      count: chats.reduce((sum, chat) => sum + chat.count, 0),
+      chats,
+    });
   }, []);
 
   useEffect(() => {
@@ -90,7 +98,7 @@ export function useSupportUnread(): number {
     };
   }, [load]);
 
-  return count;
+  return state;
 }
 
 export function UnreadBadge({ count }: { count: number }) {

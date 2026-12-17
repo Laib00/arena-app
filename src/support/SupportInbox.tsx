@@ -39,6 +39,7 @@ export default function SupportInbox({ profileId, onBack }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [unread, setUnread] = useState<Record<string, number>>({});
+  const [latest, setLatest] = useState<Record<string, { body: string; fromOther: boolean }>>({});
 
   const load = useCallback(async () => {
     const { data, error: e } = await supabase
@@ -53,11 +54,21 @@ export default function SupportInbox({ profileId, onBack }: Props) {
     if (rows.length) {
       const { data: messages } = await supabase
         .from("support_ticket_messages")
-        .select("ticket_id, author_id, created_at")
+        .select("ticket_id, author_id, created_at, body")
         .in("ticket_id", rows.map((t) => t.id));
-      setUnread(unreadByTicket(rows, messages || [], profileId, false));
+      const rowsMessages = (messages || []) as { ticket_id: string; author_id: string; created_at: string; body: string }[];
+      setUnread(unreadByTicket(rows, rowsMessages, profileId, false));
+      const last: Record<string, { body: string; fromOther: boolean; at: number }> = {};
+      for (const m of rowsMessages) {
+        const at = new Date(m.created_at).getTime();
+        if (!last[m.ticket_id] || at >= last[m.ticket_id].at) {
+          last[m.ticket_id] = { body: m.body, fromOther: m.author_id !== profileId, at };
+        }
+      }
+      setLatest(Object.fromEntries(Object.entries(last).map(([id, v]) => [id, { body: v.body, fromOther: v.fromOther }])));
     } else {
       setUnread({});
+      setLatest({});
     }
   }, [profileId]);
 
@@ -112,6 +123,9 @@ export default function SupportInbox({ profileId, onBack }: Props) {
   }
 
   const open = tickets.find((t) => t.id === openId) || null;
+  const unreadChats = [...tickets]
+    .filter((t) => unread[t.id])
+    .sort((a, b) => (unread[b.id] || 0) - (unread[a.id] || 0));
 
   return (
     <div style={{ background: CREAM, color: NAVY, minHeight: onBack ? "100vh" : undefined, padding: onBack ? 28 : 0 }}>
@@ -122,6 +136,28 @@ export default function SupportInbox({ profileId, onBack }: Props) {
           </button>
         )}
         <h1 style={{ fontFamily: "Georgia, serif", fontSize: 26, margin: "0 0 8px" }}>Help</h1>
+        {!open && unreadChats.length > 0 && (
+          <div style={{ ...card, borderColor: "#E7B4B4", background: "#FFF6F6" }}>
+            <div style={{ fontWeight: 700, marginBottom: 8 }}>New replies</div>
+            <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
+              {unreadChats.map((t) => (
+                <li key={t.id} style={{ borderTop: "1px solid #F0D5D5" }}>
+                  <button type="button" onClick={() => setOpenId(t.id)} style={rowBtn}>
+                    <span style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
+                      {t.message}
+                      <span style={{ background: "#E24B4B", color: "#fff", borderRadius: 999, padding: "2px 7px", fontSize: 11, fontWeight: 800 }}>
+                        {unread[t.id]} new
+                      </span>
+                    </span>
+                    <span style={{ fontSize: 12, color: "#7A2E3A" }}>
+                      {latest[t.id]?.fromOther ? `Reply: ${snippet(latest[t.id].body)}` : "Open this chat to read the reply"}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         <p style={{ margin: "0 0 16px", fontSize: 14, color: "#6B7280", lineHeight: 1.5 }}>
           Send a note and keep chatting here until it’s resolved.
         </p>
@@ -182,6 +218,12 @@ export default function SupportInbox({ profileId, onBack }: Props) {
                             </span>
                           )}
                         </span>
+                        {latest[t.id] && (
+                          <span style={{ fontSize: 13, color: latest[t.id].fromOther ? "#7A2E3A" : "#6B7280", fontWeight: latest[t.id].fromOther ? 700 : 500 }}>
+                            {latest[t.id].fromOther ? "Reply: " : "You: "}
+                            {snippet(latest[t.id].body)}
+                          </span>
+                        )}
                         <span style={{ fontSize: 12, color: "#6B7280" }}>
                           {new Date(t.created_at).toLocaleString()} · {t.status === "open" ? "Open" : "Resolved"}
                         </span>
@@ -231,6 +273,11 @@ const rowBtn: React.CSSProperties = {
   flexDirection: "column",
   gap: 4,
 };
+
+function snippet(text: string): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  return clean.length > 90 ? `${clean.slice(0, 90)}…` : clean;
+}
 
 function btn(disabled: boolean): React.CSSProperties {
   return {
