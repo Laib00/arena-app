@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { supabase } from "../supabaseClient";
-import { GOLD, NAVY, inputStyle } from "../theme";
+import { ACCENT, NAVY, inputStyle } from "../theme";
+import TicketStatusBadge from "./TicketStatusBadge";
 import { refreshSupportUnread } from "./useSupportUnread";
 
 export type TicketMessage = {
@@ -17,11 +18,23 @@ type Props = {
   onStatus: (status: "open" | "closed") => void;
   canClose?: boolean;
   peerLabel?: string;
+  /** Hide status row when parent already shows the badge (e.g. admin detail header). */
+  hideStatusBadge?: boolean;
+  closedLabel?: "Closed" | "Resolved";
 };
 
 const MAX_LEN = 2000;
 
-export default function SupportThread({ ticketId, profileId, status, onStatus, canClose, peerLabel }: Props) {
+export default function SupportThread({
+  ticketId,
+  profileId,
+  status,
+  onStatus,
+  canClose,
+  peerLabel,
+  hideStatusBadge,
+  closedLabel = "Resolved",
+}: Props) {
   const [messages, setMessages] = useState<TicketMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -100,48 +113,60 @@ export default function SupportThread({ ticketId, profileId, status, onStatus, c
     refreshSupportUnread();
   }
 
+  const showToolbar = canClose || !hideStatusBadge;
+
   return (
     <div>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-        <div style={{ fontSize: 12, color: "#6B7280", fontWeight: 700 }}>
-          {status === "open" ? "Open" : "Resolved"}
+      {showToolbar && (
+        <div style={toolbar}>
+          {!hideStatusBadge ? <TicketStatusBadge status={status} closedLabel={closedLabel} /> : <span />}
+          {canClose &&
+            (status === "open" ? (
+              <button type="button" onClick={() => void setClosed("closed")} style={resolveBtn}>
+                Mark resolved
+              </button>
+            ) : (
+              <button type="button" onClick={() => void setClosed("open")} style={reopenBtn}>
+                Reopen ticket
+              </button>
+            ))}
         </div>
-        {canClose && (
-          status === "open" ? (
-            <button type="button" onClick={() => void setClosed("closed")} style={smallBtn}>
-              Mark resolved
-            </button>
-          ) : (
-            <button type="button" onClick={() => void setClosed("open")} style={smallBtn}>
-              Reopen
-            </button>
-          )
+      )}
+      <div style={chatPane}>
+        {messages.length === 0 ? (
+          <p style={{ margin: 0, fontSize: 13, color: "#6B7280", textAlign: "center" }}>No messages yet.</p>
+        ) : (
+          messages.map((m) => {
+            const mine = m.author_id === profileId;
+            return (
+              <div key={m.id} style={{ display: "flex", justifyContent: mine ? "flex-end" : "flex-start" }}>
+                <div
+                  style={{
+                    maxWidth: "min(80%, 420px)",
+                    background: mine ? NAVY : "#fff",
+                    color: mine ? "#fff" : NAVY,
+                    borderRadius: 14,
+                    padding: "10px 14px",
+                    border: mine ? "none" : "1px solid #E8E4DC",
+                    boxShadow: mine ? "0 1px 2px rgba(10,22,40,0.12)" : "none",
+                  }}
+                >
+                  <div style={{ fontSize: 11, opacity: mine ? 0.75 : 0.65, marginBottom: 6 }}>
+                    {mine ? "You" : peerLabel || "Arena"} · {new Date(m.created_at).toLocaleString()}
+                  </div>
+                  <div style={{ fontSize: 14, lineHeight: 1.45, whiteSpace: "pre-wrap" }}>{m.body}</div>
+                </div>
+              </div>
+            );
+          })
         )}
       </div>
-      <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 12 }}>
-        {messages.map((m) => {
-          const mine = m.author_id === profileId;
-          return (
-            <div key={m.id} style={{ display: "flex", justifyContent: mine ? "flex-end" : "flex-start" }}>
-              <div
-                style={{
-                  maxWidth: "80%",
-                  background: mine ? NAVY : "#F3F0EA",
-                  color: mine ? "#fff" : NAVY,
-                  borderRadius: 12,
-                  padding: "8px 12px",
-                }}
-              >
-                <div style={{ fontSize: 11, opacity: 0.7, marginBottom: 4 }}>
-                  {mine ? "You" : peerLabel || "Arena"} · {new Date(m.created_at).toLocaleString()}
-                </div>
-                <div style={{ fontSize: 14, whiteSpace: "pre-wrap" }}>{m.body}</div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-      <form onSubmit={(e) => void send(e)}>
+      {status === "closed" && (
+        <p style={{ margin: "0 0 12px", fontSize: 12, color: "#6B7280" }}>
+          This ticket is resolved. Reopen it to continue the conversation.
+        </p>
+      )}
+      <form onSubmit={(e) => void send(e)} style={{ borderTop: "1px solid #EFEBE3", paddingTop: 14 }}>
         <textarea
           value={draft}
           onChange={(e) => setDraft(e.target.value.slice(0, MAX_LEN))}
@@ -160,18 +185,56 @@ export default function SupportThread({ ticketId, profileId, status, onStatus, c
   );
 }
 
-const smallBtn: React.CSSProperties = {
-  padding: "6px 12px",
+const toolbar: React.CSSProperties = {
+  display: "flex",
+  justifyContent: "space-between",
+  alignItems: "center",
+  gap: 12,
+  marginBottom: 14,
+  flexWrap: "wrap",
+};
+
+const chatPane: React.CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: 10,
+  marginBottom: 14,
+  maxHeight: "min(52vh, 420px)",
+  overflowY: "auto",
+  padding: 14,
+  background: "#F7F5F2",
+  borderRadius: 12,
+  border: "1px solid #E2DFD6",
+};
+
+const actionBtnBase: React.CSSProperties = {
+  padding: "8px 14px",
   borderRadius: 8,
   border: "none",
-  background: GOLD,
-  color: NAVY,
   fontWeight: 700,
   cursor: "pointer",
   fontFamily: "inherit",
-  fontSize: 12,
+  fontSize: 13,
+};
+
+const resolveBtn: React.CSSProperties = {
+  ...actionBtnBase,
+  background: "#B42318",
+  color: "#fff",
+};
+
+const reopenBtn: React.CSSProperties = {
+  ...actionBtnBase,
+  background: "#2F7A4B",
+  color: "#fff",
+};
+
+const sendBtnBase: React.CSSProperties = {
+  ...actionBtnBase,
+  background: ACCENT,
+  color: "#fff",
 };
 
 function sendBtn(disabled: boolean): React.CSSProperties {
-  return { ...smallBtn, color: "#fff", cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.6 : 1 };
+  return { ...sendBtnBase, cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.55 : 1 };
 }

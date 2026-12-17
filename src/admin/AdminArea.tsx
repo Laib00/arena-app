@@ -38,6 +38,7 @@ type ProfileRow = {
   role: string;
   created_at: string;
   subscription_plan_id: string | null;
+  coach_approval_status?: string | null;
 };
 
 function navFromPath(pathname: string): AdminNavKey {
@@ -86,6 +87,7 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
   const [users, setUsers] = useState<ProfileRow[]>([]);
   const [userQuery, setUserQuery] = useState("");
   const [llmProvider, setLlmProvider] = useState("gemini");
+  const [maxOutputTokens, setMaxOutputTokens] = useState(1000);
   const [usageRows, setUsageRows] = useState<
     {
       id: string;
@@ -130,11 +132,13 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
     chat_model: string | null;
     embedding_model: string | null;
     has_gemini_key: boolean;
+    max_output_tokens?: number | null;
   } | null>(null);
   const [runtimeHint, setRuntimeHint] = useState<{
     provider?: string;
     chat_model?: string | null;
     embedding_model?: string | null;
+    max_output_tokens?: number | null;
   } | null>(null);
   const [subscriptionPlans, setSubscriptionPlans] = useState<(SubscriptionPlan & { is_default?: boolean })[]>([]);
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
@@ -152,6 +156,24 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
     }
   }
 
+  type LlmAppSettings = { provider?: string; max_output_tokens?: number };
+
+  async function readLlmSettings(): Promise<LlmAppSettings> {
+    const { data, error: e } = await supabase.from("app_settings").select("value").eq("key", "llm").maybeSingle();
+    if (e) throw new Error(e.message);
+    if (data?.value && typeof data.value === "object") return data.value as LlmAppSettings;
+    return {};
+  }
+
+  async function upsertLlmSettings(patch: LlmAppSettings) {
+    const prev = await readLlmSettings();
+    const value = { ...prev, ...patch };
+    const { error: e } = await supabase
+      .from("app_settings")
+      .upsert({ key: "llm", value, updated_by: profileId }, { onConflict: "key" });
+    if (e) throw new Error(e.message);
+  }
+
   const loadModels = useCallback(async () => {
     const { data, error: e } = await supabase.from("llm_models").select("*").order("purpose").order("display_name");
     if (e) throw new Error(e.message);
@@ -163,8 +185,10 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
     if (e) throw new Error(e.message);
     for (const row of data || []) {
       if (row.key === "llm" && row.value && typeof row.value === "object") {
-        const v = row.value as { provider?: string };
+        const v = row.value as LlmAppSettings;
         if (v.provider) setLlmProvider(v.provider);
+        const mot = Number(v.max_output_tokens);
+        if (Number.isFinite(mot) && mot > 0) setMaxOutputTokens(Math.min(8192, Math.floor(mot)));
       }
     }
   }, []);
@@ -184,6 +208,7 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
           provider?: string;
           chat_model?: string | null;
           embedding_model?: string | null;
+          max_output_tokens?: number | null;
         };
       };
       if (data.env) setEnvHint(data.env);
@@ -207,7 +232,7 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
   const loadUsers = useCallback(async () => {
     const { data, error: e } = await supabase
       .from("profiles")
-      .select("id, email, full_name, role, created_at, subscription_plan_id")
+      .select("id, email, full_name, role, created_at, subscription_plan_id, coach_approval_status")
       .order("created_at", { ascending: false })
       .limit(200);
     if (e) throw new Error(e.message);
@@ -355,16 +380,34 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
   async function saveProvider() {
     setError(null);
     setOk(null);
-    const { error: e } = await supabase
-      .from("app_settings")
-      .upsert({ key: "llm", value: { provider: llmProvider }, updated_by: profileId }, { onConflict: "key" });
-    if (e) {
-      setError(e.message);
+    try {
+      await upsertLlmSettings({ provider: llmProvider });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't save provider.");
       return;
     }
     await clearRuntimeCache();
     await loadEnvHint();
     setOk("Provider saved. This stays set across server restarts.");
+  }
+
+  async function saveGenerationDefaults() {
+    setError(null);
+    setOk(null);
+    const n = Math.floor(Number(maxOutputTokens));
+    if (!Number.isFinite(n) || n < 1 || n > 8192) {
+      setError("Max output tokens must be between 1 and 8192.");
+      return;
+    }
+    try {
+      await upsertLlmSettings({ max_output_tokens: n });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't save generation defaults.");
+      return;
+    }
+    await clearRuntimeCache();
+    await loadEnvHint();
+    setOk("Generation defaults saved. Applies to the next chat reply on the server.");
   }
 
   async function setDefaultModel(id: string, purpose: string) {
@@ -429,10 +472,7 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
     setOk(null);
     try {
       const provider = envHint.provider || "gemini";
-      const { error: provErr } = await supabase
-        .from("app_settings")
-        .upsert({ key: "llm", value: { provider }, updated_by: profileId }, { onConflict: "key" });
-      if (provErr) throw new Error(provErr.message);
+      await upsertLlmSettings({ provider });
       setLlmProvider(provider);
 
       if (envHint.chat_model) {
@@ -727,7 +767,8 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
               {runtimeHint && (
                 <p style={{ fontSize: 12, color: "#4B5563", margin: "10px 0 0", fontFamily: "monospace" }}>
                   Server currently using → provider: {runtimeHint.provider || "—"} · chat:{" "}
-                  {runtimeHint.chat_model || "—"} · embedding: {runtimeHint.embedding_model || "—"}
+                  {runtimeHint.chat_model || "—"} · embedding: {runtimeHint.embedding_model || "—"} · max out:{" "}
+                  {runtimeHint.max_output_tokens ?? "—"} tokens
                 </p>
               )}
             </div>
@@ -745,6 +786,29 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
               </select>
               <button type="button" onClick={() => void saveProvider()} style={btnPrimary}>
                 Save provider
+              </button>
+            </div>
+            <div style={card}>
+              <div style={{ fontWeight: 700, marginBottom: 8 }}>Generation defaults</div>
+              <p style={{ fontSize: 13, color: "#6B7280", marginTop: 0, lineHeight: 1.55 }}>
+                Caps how long each <strong>chat</strong> reply can be (Gemini, Groq, DeepSeek, Kimi). Trainee monthly
+                token limits on Plans are separate. Stored in the portal; overrides <code>GEMINI_MAX_OUTPUT_TOKENS</code>{" "}
+                in <code>.env</code> when set here.
+              </p>
+              <label style={{ display: "block", fontSize: 13, fontWeight: 600, marginBottom: 6 }}>
+                Max output tokens per reply (1–8192)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={8192}
+                step={1}
+                value={maxOutputTokens}
+                onChange={(e) => setMaxOutputTokens(Number(e.target.value))}
+                style={{ ...inputStyle, maxWidth: 160, marginBottom: 12 }}
+              />
+              <button type="button" onClick={() => void saveGenerationDefaults()} style={btnPrimary}>
+                Save generation defaults
               </button>
             </div>
             {envHint && (
@@ -765,6 +829,10 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
                     Embedding model: <code>{envHint.embedding_model || "(not set)"}</code>
                   </li>
                   <li>Gemini key present: {envHint.has_gemini_key ? "yes" : "no"}</li>
+                  <li>
+                    <code>GEMINI_MAX_OUTPUT_TOKENS</code> in .env:{" "}
+                    <code>{envHint.max_output_tokens ?? "(not set — portal default used)"}</code>
+                  </li>
                 </ul>
                 <button
                   type="button"
@@ -901,6 +969,7 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
                     <th style={{ padding: 8 }}>Email</th>
                     <th style={{ padding: 8 }}>Name</th>
                     <th style={{ padding: 8 }}>Role</th>
+                    <th style={{ padding: 8 }}>Coach status</th>
                     <th style={{ padding: 8 }}>Plan</th>
                     <th style={{ padding: 8 }}>Change role</th>
                   </tr>
@@ -915,6 +984,11 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
                       <td style={{ padding: 8 }}>{u.email}</td>
                       <td style={{ padding: 8 }}>{u.full_name}</td>
                       <td style={{ padding: 8 }}>{u.role}</td>
+                      <td style={{ padding: 8, fontSize: 12 }}>
+                        {u.role === "coach"
+                          ? u.coach_approval_status || "approved"
+                          : "—"}
+                      </td>
                       <td style={{ padding: 8, fontSize: 12 }}>
                         {u.subscription_plan_id
                           ? planNameById.get(u.subscription_plan_id) || "Custom"

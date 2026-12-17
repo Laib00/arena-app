@@ -12,6 +12,12 @@ export type SubscriptionPlan = {
   sort_order?: number;
 };
 
+export type LoginHistoryRow = {
+  logged_in_at: string;
+  source: string;
+  user_agent: string | null;
+};
+
 export type UserDetailPayload = {
   profile: {
     id: string;
@@ -23,6 +29,8 @@ export type UserDetailPayload = {
     xp: number | null;
     created_at: string;
     subscription_plan_id: string | null;
+    coach_approval_status?: string | null;
+    coach_approved_at?: string | null;
   };
   plan: {
     id: string;
@@ -39,6 +47,11 @@ export type UserDetailPayload = {
     documents: number;
     chunks: number;
   };
+  auth?: {
+    last_sign_in_at: string | null;
+    last_app_login_at: string | null;
+  };
+  login_history?: LoginHistoryRow[];
 };
 
 type Props = {
@@ -92,6 +105,7 @@ export default function AdminUserDetail({ userId, plans, onClose, onUpdated }: P
   const [planId, setPlanId] = useState<string>("");
   const [newPassword, setNewPassword] = useState("");
   const [pwBusy, setPwBusy] = useState(false);
+  const [approvalBusy, setApprovalBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -128,6 +142,35 @@ export default function AdminUserDetail({ userId, plans, onClose, onUpdated }: P
       return;
     }
     setOk("Plan updated.");
+    await load();
+    onUpdated();
+  }
+
+  async function setCoachApproval(newStatus: "pending" | "approved" | "rejected") {
+    if (!detail || detail.profile.role !== "coach") return;
+    setApprovalBusy(true);
+    setError(null);
+    setOk(null);
+    const { error: e } = await supabase.rpc("admin_set_coach_approval", {
+      target_profile_id: userId,
+      new_status: newStatus,
+    });
+    setApprovalBusy(false);
+    if (e) {
+      setError(
+        /coach_approval|log_login|schema cache|does not exist/i.test(e.message)
+          ? `${e.message} — run supabase/phase14_coach_approval_login.sql`
+          : e.message
+      );
+      return;
+    }
+    setOk(
+      newStatus === "approved"
+        ? "Coach approved — they can refresh the coach dashboard."
+        : newStatus === "rejected"
+          ? "Coach signup rejected."
+          : "Coach set back to pending."
+    );
     await load();
     onUpdated();
   }
@@ -211,6 +254,94 @@ export default function AdminUserDetail({ userId, plans, onClose, onUpdated }: P
                 </>
               )}
             </dl>
+
+            {detail.profile.role === "coach" && (
+              <div style={{ borderTop: "1px solid #E2DFD6", paddingTop: 14, marginBottom: 14 }}>
+                <div style={{ fontWeight: 700, marginBottom: 8 }}>Coach approval</div>
+                <p style={{ margin: "0 0 10px", fontSize: 13, color: NAVY }}>
+                  Status:{" "}
+                  <strong>{detail.profile.coach_approval_status || "approved (legacy)"}</strong>
+                  {detail.profile.coach_approved_at ? (
+                    <span style={{ color: "#6B7280" }}>
+                      {" "}
+                      · approved {new Date(detail.profile.coach_approved_at).toLocaleString()}
+                    </span>
+                  ) : null}
+                </p>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                  <button
+                    type="button"
+                    style={btnPrimary}
+                    disabled={approvalBusy}
+                    onClick={() => void setCoachApproval("approved")}
+                  >
+                    Approve coach
+                  </button>
+                  <button
+                    type="button"
+                    style={{ ...btnPrimary, background: "#6B7280" }}
+                    disabled={approvalBusy}
+                    onClick={() => void setCoachApproval("pending")}
+                  >
+                    Mark pending
+                  </button>
+                  <button
+                    type="button"
+                    style={{ ...btnPrimary, background: "#7A2E3A" }}
+                    disabled={approvalBusy}
+                    onClick={() => void setCoachApproval("rejected")}
+                  >
+                    Reject
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div style={{ borderTop: "1px solid #E2DFD6", paddingTop: 14, marginBottom: 14 }}>
+              <div style={{ fontWeight: 700, marginBottom: 8 }}>Sign-in activity</div>
+              <ul style={{ margin: "0 0 10px", paddingLeft: 18, fontSize: 13, lineHeight: 1.6 }}>
+                <li>
+                  Supabase last sign-in:{" "}
+                  {detail.auth?.last_sign_in_at
+                    ? new Date(detail.auth.last_sign_in_at).toLocaleString()
+                    : "—"}
+                </li>
+                <li>
+                  Last app login event:{" "}
+                  {detail.auth?.last_app_login_at
+                    ? new Date(detail.auth.last_app_login_at).toLocaleString()
+                    : "—"}
+                </li>
+              </ul>
+              {(detail.login_history?.length ?? 0) > 0 ? (
+                <table style={{ width: "100%", fontSize: 11, borderCollapse: "collapse" }}>
+                  <thead>
+                    <tr style={{ textAlign: "left", borderBottom: "1px solid #E2DFD6" }}>
+                      <th style={{ padding: 4 }}>When</th>
+                      <th style={{ padding: 4 }}>Source</th>
+                      <th style={{ padding: 4 }}>User agent</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {detail.login_history!.map((row, i) => (
+                      <tr key={i} style={{ borderBottom: "1px solid #EFEBE3" }}>
+                        <td style={{ padding: 4, whiteSpace: "nowrap" }}>
+                          {new Date(row.logged_in_at).toLocaleString()}
+                        </td>
+                        <td style={{ padding: 4 }}>{row.source}</td>
+                        <td style={{ padding: 4, color: "#6B7280", maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis" }}>
+                          {row.user_agent || "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : (
+                <p style={{ margin: 0, fontSize: 12, color: "#6B7280" }}>
+                  No login events yet — recorded on each sign-in after phase14.
+                </p>
+              )}
+            </div>
 
             <div style={{ borderTop: "1px solid #E2DFD6", paddingTop: 14, marginBottom: 14 }}>
               <div style={{ fontWeight: 700, marginBottom: 8 }}>Subscription plan</div>

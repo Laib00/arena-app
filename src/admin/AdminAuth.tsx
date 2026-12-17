@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import type { CSSProperties, FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { logLoginEvent } from "../auth/logLoginEvent";
 import { supabase } from "../supabaseClient";
 import { appPath } from "../routes";
 import { NAVY, ACCENT as GOLD, CREAM } from "../theme";
@@ -94,6 +95,7 @@ export default function AdminAuth() {
         await supabase.auth.signOut();
         throw new Error("This account does not have admin access. Use the main app login for trainee or coach.");
       }
+      void logLoginEvent(supabase, { source: "admin" });
       navigate(appPath("/admin"), { replace: true });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Unable to log in.";

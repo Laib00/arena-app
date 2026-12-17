@@ -12,10 +12,15 @@ export async function getRuntimeLlmSettings(env = process.env) {
   const now = Date.now();
   if (cache.data && now - cache.at < CACHE_MS) return cache.data;
 
+  const envMaxOut = Number(env.GEMINI_MAX_OUTPUT_TOKENS);
+  const fallbackMaxOut =
+    Number.isFinite(envMaxOut) && envMaxOut > 0 ? Math.min(8192, Math.floor(envMaxOut)) : 1000;
+
   const fallback = {
     provider: (env.LLM_PROVIDER || "gemini").toLowerCase(),
     chat_model: env.GEMINI_MODEL || "gemini-3.5-flash-lite",
     embedding_model: env.GEMINI_EMBEDDING_MODEL || "gemini-embedding-001",
+    max_output_tokens: fallbackMaxOut,
   };
 
   const url = env.VITE_SUPABASE_URL || env.SUPABASE_URL;
@@ -33,10 +38,15 @@ export async function getRuntimeLlmSettings(env = process.env) {
       return fallback;
     }
     const row = typeof data === "object" ? data : {};
+    const rowMax = Number(row.max_output_tokens);
     const merged = {
       provider: row.provider || fallback.provider,
       chat_model: row.chat_model || fallback.chat_model,
       embedding_model: row.embedding_model || fallback.embedding_model,
+      max_output_tokens:
+        Number.isFinite(rowMax) && rowMax > 0
+          ? Math.min(8192, Math.floor(rowMax))
+          : fallback.max_output_tokens,
     };
     cache = { at: now, data: merged };
     return merged;

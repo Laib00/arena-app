@@ -7,7 +7,7 @@
 // Gemini:
 //   GEMINI_API_KEY           https://aistudio.google.com/apikey
 //   GEMINI_MODEL             default gemini-3.5-flash-lite
-//   GEMINI_MAX_OUTPUT_TOKENS per-reply cap (default 1000, same as other providers)
+//   GEMINI_MAX_OUTPUT_TOKENS fallback per-reply cap if admin portal value unset (default 1000)
 //
 // Groq:
 //   GROQ_API_KEY
@@ -95,21 +95,30 @@ export default async function handler(req, res) {
  
   const runtime = await getRuntimeLlmSettings(process.env);
   const provider = (runtime.provider || process.env.LLM_PROVIDER || "gemini").toLowerCase();
+  const maxOutputTokens = clampMaxOutputTokens(runtime.max_output_tokens);
 
   try {
     let result;
     if (provider === "groq") {
-      result = { text: await callGroq(systemPrompt, contents), model: process.env.GROQ_MODEL, usage: null };
+      result = {
+        text: await callGroq(systemPrompt, contents, maxOutputTokens),
+        model: process.env.GROQ_MODEL,
+        usage: null,
+      };
     } else if (provider === "deepseek") {
       result = {
-        text: await callDeepSeek(systemPrompt, contents),
+        text: await callDeepSeek(systemPrompt, contents, maxOutputTokens),
         model: process.env.DEEPSEEK_MODEL,
         usage: null,
       };
     } else if (provider === "kimi") {
-      result = { text: await callKimi(systemPrompt, contents), model: process.env.KIMI_MODEL, usage: null };
+      result = {
+        text: await callKimi(systemPrompt, contents, maxOutputTokens),
+        model: process.env.KIMI_MODEL,
+        usage: null,
+      };
     } else {
-      result = await callGemini(systemPrompt, contents, runtime.chat_model);
+      result = await callGemini(systemPrompt, contents, runtime.chat_model, maxOutputTokens);
     }
 
     const text = result.text;
@@ -126,7 +135,13 @@ export default async function handler(req, res) {
   }
 }
  
-async function callGemini(systemPrompt, contents, modelOverride) {
+function clampMaxOutputTokens(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v) || v < 1) return 1000;
+  return Math.min(8192, Math.floor(v));
+}
+
+async function callGemini(systemPrompt, contents, modelOverride, maxOutputTokens = 1000) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     const err = new Error("Server is missing GEMINI_API_KEY.");
@@ -146,7 +161,7 @@ async function callGemini(systemPrompt, contents, modelOverride) {
   let lastErr;
   for (const model of models) {
     try {
-      return await callGeminiOnce(apiKey, systemPrompt, contents, model);
+      return await callGeminiOnce(apiKey, systemPrompt, contents, model, maxOutputTokens);
     } catch (e) {
       lastErr = e;
       const msg = String(e?.message || "");
@@ -158,16 +173,11 @@ async function callGemini(systemPrompt, contents, modelOverride) {
   throw lastErr;
 }
 
-function geminiMaxOutputTokens() {
-  const n = Number(process.env.GEMINI_MAX_OUTPUT_TOKENS);
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 1000;
-}
-
-async function callGeminiOnce(apiKey, systemPrompt, contents, model) {
+async function callGeminiOnce(apiKey, systemPrompt, contents, model, maxOutputTokens) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
   const body = {
     contents,
-    generationConfig: { maxOutputTokens: geminiMaxOutputTokens() },
+    generationConfig: { maxOutputTokens: clampMaxOutputTokens(maxOutputTokens) },
     ...(systemPrompt ? { systemInstruction: { parts: [{ text: systemPrompt }] } } : {}),
   };
 
@@ -207,12 +217,12 @@ function toChatMessages(systemPrompt, contents) {
   ];
 }
 
-async function callOpenAICompatible({ apiKey, model, url, label, systemPrompt, contents }) {
+async function callOpenAICompatible({ apiKey, model, url, label, systemPrompt, contents, maxOutputTokens }) {
   const messages = toChatMessages(systemPrompt, contents);
   const r = await outboundFetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({ model, messages, max_tokens: 1000 }),
+    body: JSON.stringify({ model, messages, max_tokens: clampMaxOutputTokens(maxOutputTokens) }),
   });
   const data = await r.json();
 
@@ -224,7 +234,7 @@ async function callOpenAICompatible({ apiKey, model, url, label, systemPrompt, c
   return data?.choices?.[0]?.message?.content || "";
 }
 
-async function callGroq(systemPrompt, contents) {
+async function callGroq(systemPrompt, contents, maxOutputTokens) {
   const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) {
     const err = new Error("Server is missing GROQ_API_KEY.");
@@ -238,10 +248,11 @@ async function callGroq(systemPrompt, contents) {
     label: "Groq",
     systemPrompt,
     contents,
+    maxOutputTokens,
   });
 }
 
-async function callDeepSeek(systemPrompt, contents) {
+async function callDeepSeek(systemPrompt, contents, maxOutputTokens) {
   const apiKey = process.env.DEEPSEEK_API_KEY;
   if (!apiKey) {
     const err = new Error("Server is missing DEEPSEEK_API_KEY.");
@@ -255,10 +266,11 @@ async function callDeepSeek(systemPrompt, contents) {
     label: "DeepSeek",
     systemPrompt,
     contents,
+    maxOutputTokens,
   });
 }
 
-async function callKimi(systemPrompt, contents) {
+async function callKimi(systemPrompt, contents, maxOutputTokens) {
   const apiKey = process.env.KIMI_API_KEY;
   if (!apiKey) {
     const err = new Error("Server is missing KIMI_API_KEY.");
@@ -273,5 +285,6 @@ async function callKimi(systemPrompt, contents) {
     label: "Kimi",
     systemPrompt,
     contents,
+    maxOutputTokens,
   });
 }

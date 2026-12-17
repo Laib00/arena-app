@@ -15,6 +15,10 @@ function envHints(env = process.env) {
     has_groq_key: Boolean(env.GROQ_API_KEY),
     has_deepseek_key: Boolean(env.DEEPSEEK_API_KEY),
     has_kimi_key: Boolean(env.KIMI_API_KEY),
+    max_output_tokens: (() => {
+      const n = Number(env.GEMINI_MAX_OUTPUT_TOKENS);
+      return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
+    })(),
   };
 }
 

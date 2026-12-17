@@ -59,6 +59,8 @@ import ProfileScreen from "./pages/ProfileScreen";
 import SessionHistory from "./pages/SessionHistory";
 import PracticeRoom from "./pages/PracticeRoom";
 import CoachArea from "./coach/CoachArea";
+import CoachPendingApproval from "./coach/CoachPendingApproval";
+import { logLoginEvent } from "./auth/logLoginEvent";
 import AdminArea from "./admin/AdminArea";
 import SupportInbox from "./support/SupportInbox";
 import { useSupportUnread } from "./support/useSupportUnread";
@@ -114,6 +116,13 @@ type DebriefSections = {
   related_topics?: string;
 };
 
+function coachApprovalBlocks(profile: AppUserProfile | null): "pending" | "rejected" | null {
+  if (!profile || profile.role !== "coach") return null;
+  const s = profile.coach_approval_status;
+  if (s === "pending" || s === "rejected") return s;
+  return null;
+}
+
 /** True when Supabase JWT user_metadata says account_type coach (set at coach signup). */
 function jwtSaysCoach(session: Session | null | undefined): boolean {
   const raw = session?.user?.user_metadata?.account_type;
@@ -160,7 +169,12 @@ export default function App() {
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => setSession(data.session));
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, sess) => setSession(sess));
+    const { data: listener } = supabase.auth.onAuthStateChange((event, sess) => {
+      setSession(sess);
+      if (event === "SIGNED_IN" && sess?.user?.id) {
+        void logLoginEvent(supabase, { source: "app" });
+      }
+    });
     return () => listener.subscription.unsubscribe();
   }, []);
 
@@ -1541,6 +1555,22 @@ export default function App() {
   if (isCoachRoute) {
     if (!isCoachUser) {
       return <Navigate to={appPath()} replace />;
+    }
+    const coachBlock = coachApprovalBlocks(profile);
+    if (coachBlock) {
+      return (
+        <CoachPendingApproval
+          status={coachBlock}
+          profileId={profile.id}
+          email={profile.email}
+          onSignOut={() => void supabase.auth.signOut()}
+          onRefresh={async () => {
+            if (!session?.user?.id) return;
+            const { data } = await supabase.from("profiles").select("*").eq("id", session.user.id).maybeSingle();
+            if (data) setProfile(data as AppUserProfile);
+          }}
+        />
+      );
     }
     return (
       <CoachArea

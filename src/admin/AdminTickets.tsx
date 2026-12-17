@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { supabase } from "../supabaseClient";
 import { NAVY } from "../theme";
 import SupportThread from "../support/SupportThread";
+import TicketStatusBadge from "../support/TicketStatusBadge";
 import { unreadByTicket } from "../support/useSupportUnread";
 
 type Ticket = {
@@ -101,16 +102,23 @@ export default function AdminTickets({ profileId }: Props) {
           <button type="button" onClick={() => setOpenId(null)} style={backBtn}>
             ← All tickets
           </button>
-          <div style={{ fontWeight: 700, margin: "8px 0 4px" }}>{who}</div>
-          <div style={{ fontSize: 12, color: "#6B7280", marginBottom: 12 }}>
-            {person?.role || "user"}
-            {person?.email ? ` · ${person.email}` : ""}
-          </div>
+          <header style={threadHeader}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 18, fontWeight: 800, lineHeight: 1.25, marginBottom: 4 }}>{who}</div>
+              <div style={{ fontSize: 13, color: "#6B7280" }}>
+                {person?.role || "user"}
+                {person?.email ? ` · ${person.email}` : ""}
+              </div>
+            </div>
+            <TicketStatusBadge status={open.status} />
+          </header>
           <SupportThread
             ticketId={open.id}
             profileId={profileId}
             status={open.status}
             canClose
+            hideStatusBadge
+            closedLabel="Closed"
             peerLabel={who}
             onStatus={(status) =>
               setTickets((rows) => rows.map((t) => (t.id === open.id ? { ...t, status } : t)))
@@ -147,8 +155,20 @@ export default function AdminTickets({ profileId }: Props) {
                         {fresh > 0 && <NewPill count={fresh} />}
                       </span>
                       <span style={{ fontSize: 14 }}>{t.message}</span>
-                      <span style={{ fontSize: 12, color: "#6B7280" }}>
-                        {p?.role || "user"} · {new Date(t.created_at).toLocaleString()} · {t.status}
+                      <span
+                        style={{
+                          fontSize: 12,
+                          color: "#6B7280",
+                          display: "flex",
+                          flexWrap: "wrap",
+                          alignItems: "center",
+                          gap: 8,
+                        }}
+                      >
+                        <span>
+                          {p?.role || "user"} · {new Date(t.created_at).toLocaleString()}
+                        </span>
+                        <TicketStatusBadge status={t.status} />
                       </span>
                     </button>
                   </li>
@@ -177,6 +197,17 @@ const backBtn: React.CSSProperties = {
   cursor: "pointer",
   padding: 0,
   fontFamily: "inherit",
+  marginBottom: 10,
+};
+
+const threadHeader: React.CSSProperties = {
+  display: "flex",
+  alignItems: "flex-start",
+  justifyContent: "space-between",
+  gap: 12,
+  marginBottom: 16,
+  paddingBottom: 16,
+  borderBottom: "1px solid #EFEBE3",
 };
 
 function NewPill({ count }: { count: number }) {
