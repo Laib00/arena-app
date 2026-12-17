@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { supabase } from "../supabaseClient";
 import { NAVY } from "../theme";
 import SupportThread from "../support/SupportThread";
+import { unreadByTicket } from "../support/useSupportUnread";
 
 type Ticket = {
   id: string;
@@ -9,6 +10,7 @@ type Ticket = {
   message: string;
   status: "open" | "closed";
   created_at: string;
+  user_last_read_at: string | null;
   admin_last_read_at: string | null;
 };
 
@@ -28,12 +30,13 @@ export default function AdminTickets({ profileId }: Props) {
   const [people, setPeople] = useState<Record<string, Person>>({});
   const [filter, setFilter] = useState<"open" | "all">("open");
   const [openId, setOpenId] = useState<string | null>(null);
+  const [unread, setUnread] = useState<Record<string, number>>({});
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     let query = supabase
       .from("support_tickets")
-      .select("id, user_id, message, status, created_at, admin_last_read_at")
+      .select("id, user_id, message, status, created_at, user_last_read_at, admin_last_read_at")
       .order("created_at", { ascending: false })
       .limit(100);
     if (filter === "open") query = query.eq("status", "open");
@@ -41,6 +44,16 @@ export default function AdminTickets({ profileId }: Props) {
     if (e) throw new Error(e.message);
     const rows = (data || []) as Ticket[];
     setTickets(rows);
+    const ticketIds = rows.map((t) => t.id);
+    if (ticketIds.length) {
+      const { data: messages } = await supabase
+        .from("support_ticket_messages")
+        .select("ticket_id, author_id, created_at")
+        .in("ticket_id", ticketIds);
+      setUnread(unreadByTicket(rows, messages || [], profileId, true));
+    } else {
+      setUnread({});
+    }
     const ids = [...new Set(rows.map((t) => t.user_id))];
     if (ids.length === 0) {
       setPeople({});
@@ -54,7 +67,17 @@ export default function AdminTickets({ profileId }: Props) {
     const map: Record<string, Person> = {};
     for (const p of (profiles || []) as Person[]) map[p.id] = p;
     setPeople(map);
-  }, [filter]);
+  }, [filter, profileId]);
+
+  useEffect(() => {
+    const refresh = () => void load().catch(() => {});
+    window.addEventListener("arena-support-unread", refresh);
+    const timer = window.setInterval(refresh, 8000);
+    return () => {
+      window.removeEventListener("arena-support-unread", refresh);
+      window.clearInterval(timer);
+    };
+  }, [load]);
 
   useEffect(() => {
     void load().catch((e: unknown) => {
@@ -112,16 +135,16 @@ export default function AdminTickets({ profileId }: Props) {
             <p style={{ margin: 0, fontSize: 13, color: "#6B7280" }}>No {filter === "open" ? "open " : ""}tickets.</p>
           ) : (
             <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
-              {tickets.map((t) => {
+              {[...tickets].sort((a, b) => (unread[b.id] || 0) - (unread[a.id] || 0)).map((t) => {
                 const p = people[t.user_id];
                 const name = p?.full_name || p?.email || t.user_id;
-                const unread = t.status === "open" && !t.admin_last_read_at;
+                const fresh = unread[t.id] || 0;
                 return (
-                  <li key={t.id} style={{ borderTop: "1px solid #EFEBE3" }}>
+                  <li key={t.id} style={{ borderTop: "1px solid #EFEBE3", background: fresh ? "#FFF1F1" : "transparent" }}>
                     <button type="button" onClick={() => setOpenId(t.id)} style={rowBtn}>
-                      <span style={{ fontWeight: 700 }}>
+                      <span style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
                         {name}
-                        {unread ? " · new" : ""}
+                        {fresh > 0 && <NewPill count={fresh} />}
                       </span>
                       <span style={{ fontSize: 14 }}>{t.message}</span>
                       <span style={{ fontSize: 12, color: "#6B7280" }}>
@@ -155,6 +178,14 @@ const backBtn: React.CSSProperties = {
   padding: 0,
   fontFamily: "inherit",
 };
+
+function NewPill({ count }: { count: number }) {
+  return (
+    <span style={{ background: "#E24B4B", color: "#fff", borderRadius: 999, padding: "2px 7px", fontSize: 11, fontWeight: 800 }}>
+      {count} new
+    </span>
+  );
+}
 
 const rowBtn: React.CSSProperties = {
   width: "100%",

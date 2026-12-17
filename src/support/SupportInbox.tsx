@@ -2,14 +2,16 @@ import React, { useCallback, useEffect, useState } from "react";
 import { supabase } from "../supabaseClient";
 import { CREAM, GOLD, NAVY, inputStyle } from "../theme";
 import SupportThread from "./SupportThread";
-import { refreshSupportUnread } from "./useSupportUnread";
+import { refreshSupportUnread, unreadByTicket } from "./useSupportUnread";
 
 type Ticket = {
   id: string;
   message: string;
   status: "open" | "closed";
   created_at: string;
+  user_id: string;
   user_last_read_at: string | null;
+  admin_last_read_at: string | null;
 };
 
 type Props = {
@@ -36,17 +38,38 @@ export default function SupportInbox({ profileId, onBack }: Props) {
   const [openId, setOpenId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [unread, setUnread] = useState<Record<string, number>>({});
 
   const load = useCallback(async () => {
     const { data, error: e } = await supabase
       .from("support_tickets")
-      .select("id, message, status, created_at, user_last_read_at")
+      .select("id, user_id, message, status, created_at, user_last_read_at, admin_last_read_at")
       .eq("user_id", profileId)
       .order("created_at", { ascending: false })
       .limit(30);
     if (e) throw new Error(e.message);
-    setTickets((data || []) as Ticket[]);
+    const rows = (data || []) as Ticket[];
+    setTickets(rows);
+    if (rows.length) {
+      const { data: messages } = await supabase
+        .from("support_ticket_messages")
+        .select("ticket_id, author_id, created_at")
+        .in("ticket_id", rows.map((t) => t.id));
+      setUnread(unreadByTicket(rows, messages || [], profileId, false));
+    } else {
+      setUnread({});
+    }
   }, [profileId]);
+
+  useEffect(() => {
+    const refresh = () => void load().catch(() => {});
+    window.addEventListener("arena-support-unread", refresh);
+    const timer = window.setInterval(refresh, 8000);
+    return () => {
+      window.removeEventListener("arena-support-unread", refresh);
+      window.clearInterval(timer);
+    };
+  }, [load]);
 
   useEffect(() => {
     void load().catch((e: unknown) => setError(friendlyTicketError(e)));
@@ -142,20 +165,30 @@ export default function SupportInbox({ profileId, onBack }: Props) {
                 <p style={{ margin: 0, fontSize: 13, color: "#6B7280" }}>None yet.</p>
               ) : (
                 <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
-                  {tickets.map((t) => (
-                    <li key={t.id} style={{ borderTop: "1px solid #EFEBE3" }}>
+                  {[...tickets].sort((a, b) => (unread[b.id] || 0) - (unread[a.id] || 0)).map((t) => {
+                    const fresh = unread[t.id] || 0;
+                    return (
+                    <li key={t.id} style={{ borderTop: "1px solid #EFEBE3", background: fresh ? "#FFF1F1" : "transparent" }}>
                       <button
                         type="button"
                         onClick={() => setOpenId(t.id)}
                         style={rowBtn}
                       >
-                        <span style={{ fontWeight: 700 }}>{t.message}</span>
+                        <span style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
+                          {t.message}
+                          {fresh > 0 && (
+                            <span style={{ background: "#E24B4B", color: "#fff", borderRadius: 999, padding: "2px 7px", fontSize: 11, fontWeight: 800 }}>
+                              {fresh} new
+                            </span>
+                          )}
+                        </span>
                         <span style={{ fontSize: 12, color: "#6B7280" }}>
                           {new Date(t.created_at).toLocaleString()} · {t.status === "open" ? "Open" : "Resolved"}
                         </span>
                       </button>
                     </li>
-                  ))}
+                    );
+                  })}
                 </ul>
               )}
             </div>
