@@ -769,7 +769,9 @@ export default function App() {
           aim: conv.aim_snapshot?.key || conv.aim,
           setting: conv.setting_snapshot?.key || conv.setting,
         });
-        const matches = await retrieveRagChunks(supabase, activeRag, resumeQuery, 12);
+        const matches = await retrieveRagChunks(supabase, activeRag, resumeQuery, 12, {
+          conversation_id: conv.id,
+        });
         if (isGuidePersona(conv.client_snapshot)) {
           setSessionRagBehaviorBrief(
             matches.map((m) => m.content.trim()).filter(Boolean).join("\n\n---\n\n") || null
@@ -1069,7 +1071,9 @@ export default function App() {
           setting: startSetting.key,
           userText: seedText,
         });
-        const matches = await retrieveRagChunks(supabase, ragId, behaviorQuery, 12);
+        const matches = await retrieveRagChunks(supabase, ragId, behaviorQuery, 12, {
+          conversation_id: newConversationId,
+        });
         const material = matches.map((m) => m.content.trim()).filter(Boolean).join("\n\n---\n\n");
         if (isGuidePersona(startClient)) {
           // Coach-guide practice: prompt is entirely about the guide client.
@@ -1199,47 +1203,45 @@ export default function App() {
     }
   }
 
-  async function sendMessage() {
-    const text = input.trim();
-    if (!text || loading) return;
-    setInput("");
-    setError(null);
-    const userMsgDisplay: ChatMessage = { role: "user", content: text };
-    const enrolledForSession =
-      Boolean(sessionRagLibraryId) &&
-      enrolledLibraries.some((l) => l.id === sessionRagLibraryId);
-    const useRag =
-      Boolean(sessionRagLibraryId && conversationId && enrolledForSession) &&
-      profile?.role !== "coach" &&
-      profile?.role !== "manager";
-    const userMsgForModel: ChatMessage = useRag
-      ? { role: "user", content: userMessageForRagQuery(text) }
-      : userMsgDisplay;
-    const newApiMessages = [...apiMessages, userMsgForModel];
-    setApiMessages(newApiMessages);
-    setDisplayMessages((prev) => [...prev, userMsgDisplay]);
-    if (conversationId) saveMessage(conversationId, "agent", text);
+  async function fetchClientReply(
+    messagesForApi: ChatMessage[],
+    opts: { plainUserText: string; useRag: boolean; isRetry?: boolean }
+  ) {
+    if (!client || !aim || !setting) {
+      setError("Roleplay setup is incomplete.");
+      return;
+    }
+    const last = messagesForApi[messagesForApi.length - 1];
+    if (!last || last.role !== "user") {
+      setError("Nothing to retry — send your message first.");
+      return;
+    }
+
     const usageGate = await assertTraineeUsageAllowed(supabase, "message");
     if (!usageGate.ok) {
       setError(usageGate.error);
-      setApiMessages((prev) => prev.slice(0, -1));
-      setDisplayMessages((prev) => prev.slice(0, -1));
-      setInput(text);
+      if (!opts.isRetry) {
+        setApiMessages((prev) => prev.slice(0, -1));
+        setDisplayMessages((prev) => prev.slice(0, -1));
+      }
       return;
     }
+
     setLoading(true);
+    setError(null);
     try {
-      if (!client || !aim || !setting) throw new Error("Roleplay setup is incomplete.");
       let systemPrompt = buildSystemPrompt(himself, client, aim, setting, challenge);
-      if (useRag && sessionRagLibraryId && conversationId) {
+      if (opts.useRag && sessionRagLibraryId && conversationId) {
         const turnQuery = buildLiveChatRagQuery({
-          userText: text,
+          userText: opts.plainUserText,
           clientName: client.name,
           clientGrade: client.grade,
           aim: aim.key,
           setting: setting.key,
         });
-        const matches = await retrieveRagChunks(supabase, sessionRagLibraryId, turnQuery, 8);
+        const matches = await retrieveRagChunks(supabase, sessionRagLibraryId, turnQuery, 8, {
+          conversation_id: conversationId,
+        });
         if (isGuidePersona(client)) {
           const turnMaterial = matches.map((m) => m.content.trim()).filter(Boolean).join("\n\n---\n\n");
           const material = [sessionRagBehaviorBrief, turnMaterial].filter(Boolean).join("\n\n---\n\n");
@@ -1256,18 +1258,76 @@ export default function App() {
           await logConversationRetrievals(supabase, conversationId, turnQuery, matches);
         }
       }
-      const gemini = await callGemini(systemPrompt, newApiMessages);
+      const gemini = await callGemini(systemPrompt, messagesForApi);
       const reply = gemini.text;
       void recordLlmUsage(conversationId, gemini);
       setApiMessages((prev) => [...prev, { role: "assistant", content: reply }]);
       setDisplayMessages((prev) => [...prev, { role: "assistant", content: reply }]);
       if (conversationId) saveMessage(conversationId, "client", reply);
     } catch (e) {
-      setError("Message failed to send. " + (e instanceof Error ? e.message : String(e)));
+      setError(
+        (e instanceof Error ? e.message : String(e)).toLowerCase().includes("fetch")
+          ? "Could not reach the AI server. Check that `npm run dev` is running, then retry the client reply."
+          : "Client reply failed. " + (e instanceof Error ? e.message : String(e))
+      );
     } finally {
       setLoading(false);
     }
   }
+
+  async function sendMessage() {
+    const text = input.trim();
+    if (!text || loading) return;
+    setInput("");
+    setError(null);
+    const userMsgDisplay: ChatMessage = { role: "user", content: text };
+    const enrolledForSession =
+      Boolean(sessionRagLibraryId) &&
+      enrolledLibraries.some((l) => l.id === sessionRagLibraryId);
+    const useRag =
+      Boolean(sessionRagLibraryId && conversationId && enrolledForSession) &&
+      profile?.role !== "coach" &&
+      profile?.role !== "manager";
+    const userMsgForModel: ChatMessage = useRag
+      ? { role: "user", content: userMessageForRagQuery(text) }
+      : userMsgDisplay;
+    const usageGate = await assertTraineeUsageAllowed(supabase, "message");
+    if (!usageGate.ok) {
+      setError(usageGate.error);
+      setInput(text);
+      return;
+    }
+
+    const newApiMessages = [...apiMessages, userMsgForModel];
+    setApiMessages(newApiMessages);
+    setDisplayMessages((prev) => [...prev, userMsgDisplay]);
+    if (conversationId) saveMessage(conversationId, "agent", text);
+    await fetchClientReply(newApiMessages, { plainUserText: text, useRag });
+  }
+
+  async function retryClientReply() {
+    if (loading || apiMessages.length === 0) return;
+    const last = apiMessages[apiMessages.length - 1];
+    if (last.role !== "user") return;
+    const plain =
+      displayMessages.length > 0 && displayMessages[displayMessages.length - 1].role === "user"
+        ? displayMessages[displayMessages.length - 1].content
+        : last.content;
+    const enrolledForSession =
+      Boolean(sessionRagLibraryId) &&
+      enrolledLibraries.some((l) => l.id === sessionRagLibraryId);
+    const useRag =
+      Boolean(sessionRagLibraryId && conversationId && enrolledForSession) &&
+      profile?.role !== "coach" &&
+      profile?.role !== "manager";
+    await fetchClientReply(apiMessages, { plainUserText: plain, useRag, isRetry: true });
+  }
+
+  const awaitingClientReply =
+    step === "chat" &&
+    !loading &&
+    apiMessages.length > 0 &&
+    apiMessages[apiMessages.length - 1].role === "user";
 
   async function saveDebrief(payload: Record<string, unknown>) {
     const clientFeedback = String(payload.clientFeedback ?? "");
@@ -1689,6 +1749,8 @@ export default function App() {
             input={input}
             setInput={setInput}
             sendMessage={sendMessage}
+            canRetryClientReply={awaitingClientReply}
+            onRetryClientReply={() => void retryClientReply()}
             scrollRef={scrollRef}
             onEndSession={() => setDebriefOpen(true)}
             resetAll={resetAll}

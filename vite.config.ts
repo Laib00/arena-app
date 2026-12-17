@@ -195,7 +195,12 @@ function localEmbeddingsApi(): Plugin {
               }
             ) => Promise<void>;
           };
-          const fakeReq = { method: "POST", body };
+          const auth = req.headers.authorization;
+          const fakeReq = {
+            method: "POST",
+            body,
+            headers: auth ? { authorization: auth } : {},
+          };
           const fakeRes = {
             statusCode: 200,
             status(code: number) {

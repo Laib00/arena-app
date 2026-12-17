@@ -22,6 +22,17 @@ export function defaultChatPricing(models: ModelPricingRow[]): ModelPricingRow |
   return chat.find((m) => m.is_default) || chat[0] || null;
 }
 
+export function defaultEmbeddingPricing(models: ModelPricingRow[]): ModelPricingRow | null {
+  const embed = models.filter((m) => m.purpose === "embedding");
+  return embed.find((m) => m.is_default) || embed[0] || null;
+}
+
+export function embeddingPurposeLabel(purpose: string): string {
+  if (purpose === "ingest") return "Coach indexing (upload/paste)";
+  if (purpose === "rag_query") return "RAG search (practice/debrief)";
+  return "Other";
+}
+
 export function estimateUsdForTokens(
   modelId: string | null | undefined,
   tokensIn: number,
@@ -37,10 +48,22 @@ export function estimateUsdForTokens(
   return (tokensIn / 1_000_000) * pin + (tokensOut / 1_000_000) * pout;
 }
 
+/** Admin display — shows small amounts (e.g. $0.0124) instead of rounding to "<$0.01". */
 export function formatUsd(n: number | null | undefined): string {
   if (n == null || Number.isNaN(n)) return "—";
-  if (n > 0 && n < 0.01) return `<$0.01`;
-  return `$${n.toFixed(n >= 1 ? 2 : 4)}`;
+  if (n === 0) return "$0.00";
+  if (n >= 1) return `$${n.toFixed(2)}`;
+  return `$${n.toFixed(4)}`;
+}
+
+export function formatCostFormula(
+  tokensIn: number,
+  tokensOut: number,
+  pin: number,
+  pout: number
+): string {
+  const usd = (tokensIn / 1_000_000) * pin + (tokensOut / 1_000_000) * pout;
+  return `${tokensIn.toLocaleString()}×$${pin}/1M + ${tokensOut.toLocaleString()}×$${pout}/1M ≈ ${formatUsd(usd)}`;
 }
 
 /** Blended $ per 1M total tokens (in+out) at list rates — rough compare across chat models. */

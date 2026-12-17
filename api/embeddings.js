@@ -1,9 +1,27 @@
 /**
- * POST /api/embed — single text → embedding vector (Gemini gemini-embedding-001, 768 dims).
- * Requires GEMINI_API_KEY (same as chat). Never expose key to browser.
+ * POST /api/embeddings — single text → embedding vector (Gemini, 768 dims).
+ * Body: { text, purpose?: "ingest"|"rag_query", library_id?, conversation_id? }
+ * Logs usage to embedding_usage_events when SUPABASE_SERVICE_ROLE_KEY is set.
  */
 import { getRuntimeLlmSettings } from "./runtimeLlmSettings.js";
 import { outboundFetch } from "./outboundFetch.js";
+import {
+  embeddingTokensFromGemini,
+  logEmbeddingUsageEvent,
+  resolveUserIdFromBearer,
+} from "./logEmbeddingUsage.js";
+
+function normalizePurpose(raw) {
+  if (raw === "ingest" || raw === "rag_query") return raw;
+  return "other";
+}
+
+function shouldSkipUsageLog(text, purpose) {
+  const t = String(text || "").trim().toLowerCase();
+  if (t === "ping" || t === "health") return true;
+  if (purpose === "other" && t.length < 8) return true;
+  return false;
+}
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
@@ -21,10 +39,16 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: "Request must include non-empty 'text'." });
   }
 
+  const purpose = normalizePurpose(body.purpose);
+  const libraryId = typeof body.library_id === "string" ? body.library_id : null;
+  const conversationId = typeof body.conversation_id === "string" ? body.conversation_id : null;
+  const authHeader = req.headers?.authorization || req.headers?.Authorization;
+
   const runtime = await getRuntimeLlmSettings(process.env);
   const model =
     runtime.embedding_model || process.env.GEMINI_EMBEDDING_MODEL || "gemini-embedding-001";
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:embedContent`;
+  const textForApi = text.slice(0, 20000);
 
   try {
     const r = await outboundFetch(url, {
@@ -34,7 +58,7 @@ export default async function handler(req, res) {
         "x-goog-api-key": apiKey,
       },
       body: JSON.stringify({
-        content: { parts: [{ text: text.slice(0, 20000) }] },
+        content: { parts: [{ text: textForApi }] },
         outputDimensionality: 768,
       }),
     });
@@ -50,7 +74,29 @@ export default async function handler(req, res) {
       return res.status(500).json({ error: "No embedding values in response." });
     }
 
-    return res.status(200).json({ embedding: values, dimensions: values.length });
+    const tokens = embeddingTokensFromGemini(data, textForApi);
+    if (!shouldSkipUsageLog(text, purpose)) {
+      const profileId = await resolveUserIdFromBearer(authHeader, process.env);
+      void logEmbeddingUsageEvent(
+        {
+          profile_id: profileId,
+          library_id: libraryId,
+          conversation_id: conversationId,
+          purpose,
+          model_id: model,
+          tokens,
+          char_count: textForApi.length,
+        },
+        process.env
+      );
+    }
+
+    return res.status(200).json({
+      embedding: values,
+      dimensions: values.length,
+      usage: { input_tokens: tokens },
+      model,
+    });
   } catch (e) {
     return res.status(500).json({ error: e.message || "Embedding request failed" });
   }

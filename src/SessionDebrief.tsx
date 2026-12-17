@@ -430,7 +430,7 @@ export default function SessionDebrief({
             ragLibraryId,
             retrievalQuery,
             10,
-            { profileId: traineeProfileId }
+            { profileId: traineeProfileId, conversation_id: conversationId }
           );
           coachPlaybookBlock = formatRagCoachAnalysisBlock(matches);
           if (matches.length) {

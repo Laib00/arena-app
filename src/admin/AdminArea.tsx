@@ -10,8 +10,11 @@ import {
   blendedUsdPerMillionTokens,
   buildPricingByModelId,
   defaultChatPricing,
+  defaultEmbeddingPricing,
+  embeddingPurposeLabel,
   estimateUsdForTokens,
   formatUsd,
+  formatCostFormula,
 } from "./llmCost";
 
 type LlmModelRow = {
@@ -96,6 +99,19 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
   >([]);
   const [failedDocs, setFailedDocs] = useState<
     { id: string; title: string; error_message: string | null; library_id: string; created_at: string }[]
+  >([]);
+  const [embeddingRows, setEmbeddingRows] = useState<
+    {
+      id: string;
+      created_at: string;
+      profile_id: string | null;
+      user_email: string | null;
+      library_id: string | null;
+      conversation_id: string | null;
+      purpose: string;
+      model_id: string;
+      tokens: number;
+    }[]
   >([]);
   const [health, setHealth] = useState<{ embeddings?: string; gemini?: string; supabase?: string }>({});
 
@@ -217,13 +233,38 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
     }
     setUsageRows(
       rows.map((r) => {
-        const prof = profileById.get(r.user_id);
+        const prof = profileById.get(r.user_id as string);
         return {
           ...r,
           user_email: prof?.email ?? null,
           user_name: prof?.full_name ?? null,
         };
       }) as typeof usageRows
+    );
+  }, []);
+
+  const loadEmbeddingUsage = useCallback(async () => {
+    const { data: events, error: e } = await supabase
+      .from("embedding_usage_events")
+      .select("id, created_at, profile_id, library_id, conversation_id, purpose, model_id, tokens")
+      .order("created_at", { ascending: false })
+      .limit(500);
+    if (e) throw new Error(e.message);
+    const rows = events || [];
+    const profileIds = [...new Set(rows.map((r) => r.profile_id).filter(Boolean))] as string[];
+    const profileById = new Map<string, string | null>();
+    if (profileIds.length) {
+      const { data: profiles } = await supabase.from("profiles").select("id, email").in("id", profileIds);
+      for (const p of profiles || []) {
+        profileById.set(p.id, p.email);
+      }
+    }
+    setEmbeddingRows(
+      rows.map((r) => ({
+        ...r,
+        tokens: Number(r.tokens) || 0,
+        user_email: r.profile_id ? profileById.get(r.profile_id) ?? null : null,
+      }))
     );
   }, []);
 
@@ -288,7 +329,7 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
         }
         if (active === "plans") await loadPlans();
         if (active === "usage") {
-          await Promise.all([loadUsage(), loadModels()]);
+          await Promise.all([loadUsage(), loadEmbeddingUsage(), loadModels()]);
         }
         if (active === "libraries") await loadFailedDocs();
       } catch (e) {
@@ -296,7 +337,18 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
       }
     };
     void run();
-  }, [active, loadModels, loadSettings, loadEnvHint, loadPlans, loadUsers, loadUsage, loadFailedDocs, runHealthChecks]);
+  }, [
+    active,
+    loadModels,
+    loadSettings,
+    loadEnvHint,
+    loadPlans,
+    loadUsers,
+    loadUsage,
+    loadEmbeddingUsage,
+    loadFailedDocs,
+    runHealthChecks,
+  ]);
 
   async function saveProvider() {
     setError(null);
@@ -453,6 +505,47 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
 
   const pricingByModelId = React.useMemo(() => buildPricingByModelId(models), [models]);
   const chatPricingFallback = React.useMemo(() => defaultChatPricing(models), [models]);
+  const embedPricingFallback = React.useMemo(() => defaultEmbeddingPricing(models), [models]);
+
+  const embeddingTotals = React.useMemo(() => {
+    return embeddingRows.reduce(
+      (acc, r) => {
+        acc.calls += 1;
+        acc.tokens += r.tokens;
+        acc.usd +=
+          estimateUsdForTokens(r.model_id, r.tokens, 0, pricingByModelId, embedPricingFallback) ?? 0;
+        return acc;
+      },
+      { calls: 0, tokens: 0, usd: 0 }
+    );
+  }, [embeddingRows, pricingByModelId, embedPricingFallback]);
+
+  const embeddingByPurpose = React.useMemo(() => {
+    const map = new Map<string, { purpose: string; calls: number; tokens: number; usd: number }>();
+    for (const r of embeddingRows) {
+      const key = r.purpose || "other";
+      const cur = map.get(key) || { purpose: key, calls: 0, tokens: 0, usd: 0 };
+      cur.calls += 1;
+      cur.tokens += r.tokens;
+      cur.usd += estimateUsdForTokens(r.model_id, r.tokens, 0, pricingByModelId, embedPricingFallback) ?? 0;
+      map.set(key, cur);
+    }
+    return [...map.values()].sort((a, b) => b.tokens - a.tokens);
+  }, [embeddingRows, pricingByModelId, embedPricingFallback]);
+
+  const embeddingByProfile = React.useMemo(() => {
+    const map = new Map<string, { email: string; calls: number; tokens: number; usd: number }>();
+    for (const r of embeddingRows) {
+      const key = r.profile_id || "unknown";
+      const label = r.user_email || (r.profile_id ? r.profile_id.slice(0, 8) : "Unknown");
+      const cur = map.get(key) || { email: label, calls: 0, tokens: 0, usd: 0 };
+      cur.calls += 1;
+      cur.tokens += r.tokens;
+      cur.usd += estimateUsdForTokens(r.model_id, r.tokens, 0, pricingByModelId, embedPricingFallback) ?? 0;
+      map.set(key, cur);
+    }
+    return [...map.values()].sort((a, b) => b.usd - a.usd || b.tokens - a.tokens);
+  }, [embeddingRows, pricingByModelId, embedPricingFallback]);
 
   const usageTotals = usageRows.reduce(
     (acc, r) => {
@@ -865,11 +958,110 @@ export default function AdminArea({ profileId, email, onSignOut }: Props) {
         {active === "usage" && (
           <>
             <div style={card}>
+              <div style={{ fontWeight: 700, marginBottom: 8 }}>Embedding usage (RAG indexing + search)</div>
+              <p style={{ margin: "0 0 12px", fontSize: 13, color: "#6B7280", lineHeight: 1.5 }}>
+                Each call to <code>/api/embeddings</code> (coach <strong>Prepare materials</strong>, trainee RAG search,
+                debrief playbook). Priced from embedding model <strong>$/1M input</strong> on Models. Requires{" "}
+                <code>phase11_embedding_usage.sql</code> and <code>SUPABASE_SERVICE_ROLE_KEY</code> on the API server. Last{" "}
+                {embeddingRows.length || 0} events (max 500).
+              </p>
+              {embeddingRows.length === 0 ? (
+                <p style={{ margin: 0, fontSize: 13, color: "#6B7280" }}>
+                  No embedding events yet — prepare a coach library or run a RAG practice session after phase11 is applied.
+                </p>
+              ) : (
+                <>
+                  <p style={{ margin: "0 0 12px", fontSize: 13, color: NAVY }}>
+                    Sample total: <strong>{embeddingTotals.calls}</strong> API calls ·{" "}
+                    <strong>{embeddingTotals.tokens.toLocaleString()}</strong> tokens (est.) · est.{" "}
+                    <strong>{formatUsd(embeddingTotals.usd)}</strong>
+                  </p>
+                  <table style={{ width: "100%", fontSize: 12, borderCollapse: "collapse", marginBottom: 14 }}>
+                    <thead>
+                      <tr style={{ textAlign: "left", borderBottom: "1px solid #E2DFD6" }}>
+                        <th style={{ padding: 6 }}>Purpose</th>
+                        <th style={{ padding: 6 }}>Calls</th>
+                        <th style={{ padding: 6 }}>Tokens (est.)</th>
+                        <th style={{ padding: 6 }}>Est. cost</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {embeddingByPurpose.map((row) => (
+                        <tr key={row.purpose} style={{ borderBottom: "1px solid #EFEBE3" }}>
+                          <td style={{ padding: 6 }}>{embeddingPurposeLabel(row.purpose)}</td>
+                          <td style={{ padding: 6 }}>{row.calls}</td>
+                          <td style={{ padding: 6 }}>{row.tokens.toLocaleString()}</td>
+                          <td style={{ padding: 6 }}>{formatUsd(row.usd)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <div style={{ fontWeight: 600, marginBottom: 6, fontSize: 13 }}>By account (this sample)</div>
+                  <table style={{ width: "100%", fontSize: 12, borderCollapse: "collapse", marginBottom: 14 }}>
+                    <thead>
+                      <tr style={{ textAlign: "left", borderBottom: "1px solid #E2DFD6" }}>
+                        <th style={{ padding: 6 }}>User</th>
+                        <th style={{ padding: 6 }}>Calls</th>
+                        <th style={{ padding: 6 }}>Tokens</th>
+                        <th style={{ padding: 6 }}>Est.</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {embeddingByProfile.slice(0, 12).map((row) => (
+                        <tr key={row.email} style={{ borderBottom: "1px solid #EFEBE3" }}>
+                          <td style={{ padding: 6 }}>{row.email}</td>
+                          <td style={{ padding: 6 }}>{row.calls}</td>
+                          <td style={{ padding: 6 }}>{row.tokens.toLocaleString()}</td>
+                          <td style={{ padding: 6 }}>{formatUsd(row.usd)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <div style={{ fontWeight: 600, marginBottom: 6, fontSize: 13 }}>Recent embedding calls</div>
+                  <table style={{ width: "100%", fontSize: 12, borderCollapse: "collapse" }}>
+                    <thead>
+                      <tr style={{ textAlign: "left", borderBottom: "1px solid #E2DFD6" }}>
+                        <th style={{ padding: 6 }}>When</th>
+                        <th style={{ padding: 6 }}>User</th>
+                        <th style={{ padding: 6 }}>Purpose</th>
+                        <th style={{ padding: 6 }}>Tokens</th>
+                        <th style={{ padding: 6 }}>Model</th>
+                        <th style={{ padding: 6 }}>Est.</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {embeddingRows.slice(0, 25).map((r) => (
+                        <tr key={r.id} style={{ borderBottom: "1px solid #EFEBE3" }}>
+                          <td style={{ padding: 6, whiteSpace: "nowrap" }}>
+                            {new Date(r.created_at).toLocaleString()}
+                          </td>
+                          <td style={{ padding: 6, fontSize: 11 }}>{r.user_email || "—"}</td>
+                          <td style={{ padding: 6 }}>{embeddingPurposeLabel(r.purpose)}</td>
+                          <td style={{ padding: 6 }}>{r.tokens}</td>
+                          <td style={{ padding: 6, fontFamily: "monospace", fontSize: 10 }}>{r.model_id}</td>
+                          <td style={{ padding: 6 }}>
+                            {formatUsd(
+                              estimateUsdForTokens(
+                                r.model_id,
+                                r.tokens,
+                                0,
+                                pricingByModelId,
+                                embedPricingFallback
+                              )
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </>
+              )}
+            </div>
+            <div style={card}>
               <div style={{ fontWeight: 700, marginBottom: 8 }}>Cost by chat model (list price)</div>
               <p style={{ margin: "0 0 12px", fontSize: 13, color: "#6B7280", lineHeight: 1.5 }}>
-                Estimated USD from token counts × rates on <strong>Models</strong>. Helps pick cheaper chat models (Lionel:
-                don&apos;t burn tokens on overkill models). <strong>Embedding</strong> ingest cost is not in conversation rows
-                yet. Last 100 sessions only.
+                Estimated USD from token counts × rates on <strong>Models</strong> (practice chat + debrief). Last 100
+                sessions only.
               </p>
               {chatModelsByListPrice.length > 0 ? (
                 <p style={{ margin: "0 0 10px", fontSize: 13, color: NAVY }}>

@@ -1,6 +1,6 @@
 import { useState, type RefObject } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { Send, Award, Target } from "lucide-react";
+import { Send, Award, Target, RotateCcw } from "lucide-react";
 import { NAVY, GOLD, CREAM } from "../theme";
 import SessionDebrief from "../SessionDebrief";
 import GradeBadge from "../components/GradeBadge";
@@ -32,6 +32,8 @@ type ChatScreenProps = {
   input: string;
   setInput: (value: string) => void;
   sendMessage: () => void;
+  canRetryClientReply?: boolean;
+  onRetryClientReply?: () => void;
   scrollRef: RefObject<HTMLDivElement | null>;
   onEndSession: () => void;
   resetAll: () => void;
@@ -62,6 +64,8 @@ export default function ChatScreen({
   input,
   setInput,
   sendMessage,
+  canRetryClientReply = false,
+  onRetryClientReply,
   scrollRef,
   onEndSession,
   resetAll,
@@ -129,8 +133,52 @@ export default function ChatScreen({
             <MessageBubble key={i} role={m.role} content={m.content} clientName={client.name} agentName={himself.name} />
           ))}
           {loading && <TypingIndicator name={client.name} />}
-          {error && (
-            <div style={{ background: "#FCE4E4", color: "#7A2E3A", padding: "10px 14px", borderRadius: 8, fontSize: 13, marginTop: 8 }}>{error}</div>
+          {(error || canRetryClientReply) && (
+            <div
+              style={{
+                background: error ? "#FCE4E4" : "#F7F5F2",
+                color: error ? "#7A2E3A" : NAVY,
+                border: error ? "1px solid #e8b4b4" : "1px solid #E2DFD6",
+                padding: "10px 14px",
+                borderRadius: 8,
+                fontSize: 13,
+                marginTop: 8,
+              }}
+            >
+              {error ? <div style={{ marginBottom: canRetryClientReply ? 10 : 0 }}>{error}</div> : null}
+              {canRetryClientReply && onRetryClientReply ? (
+                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
+                  {!error ? (
+                    <span>Waiting for {client.name}&apos;s reply.</span>
+                  ) : (
+                    <span>Your message is saved — no need to send it again.</span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onRetryClientReply}
+                    disabled={loading}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 6,
+                      padding: "8px 12px",
+                      borderRadius: 8,
+                      border: "none",
+                      background: GOLD,
+                      color: "#fff",
+                      fontWeight: 700,
+                      fontSize: 13,
+                      cursor: loading ? "not-allowed" : "pointer",
+                      fontFamily: "inherit",
+                      opacity: loading ? 0.6 : 1,
+                    }}
+                  >
+                    <RotateCcw size={15} aria-hidden />
+                    Retry client reply
+                  </button>
+                </div>
+              ) : null}
+            </div>
           )}
         </div>
       </div>

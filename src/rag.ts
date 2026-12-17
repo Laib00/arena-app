@@ -1,14 +1,52 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { supabase as browserSupabase } from "./supabaseClient";
 import type { ChatMessage } from "./types/domain";
 
 const MAX_RAG_CTX_CHARS = 6000;
 
+const EMBED_MIN_INTERVAL_MS = 700;
+let lastEmbedStartedAt = 0;
+
+function isEmbedRateLimited(message: string): boolean {
+  return /quota|rate.?limit|embed_content|too many requests|retry in/i.test(message);
+}
+
+function retryDelayMs(message: string): number {
+  const m = message.match(/retry in\s+([\d.]+)\s*s/i);
+  if (m) return Math.min(Math.ceil(parseFloat(m[1]) * 1000) + 500, 90_000);
+  return 35_000;
+}
+
+export type EmbeddingLogContext = {
+  purpose?: "ingest" | "rag_query";
+  library_id?: string | null;
+  conversation_id?: string | null;
+};
+
 /** Call local / Vercel API — returns 768 floats (default model gemini-embedding-001). */
-export async function fetchEmbedding(text: string): Promise<number[]> {
+export async function fetchEmbedding(
+  text: string,
+  attempt = 0,
+  log?: EmbeddingLogContext
+): Promise<number[]> {
+  const now = Date.now();
+  const wait = EMBED_MIN_INTERVAL_MS - (now - lastEmbedStartedAt);
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  lastEmbedStartedAt = Date.now();
+
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const { data: { session } } = await browserSupabase.auth.getSession();
+  if (session?.access_token) headers.Authorization = `Bearer ${session.access_token}`;
+
   const res = await fetch("/api/embeddings", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text }),
+    headers,
+    body: JSON.stringify({
+      text,
+      purpose: log?.purpose,
+      library_id: log?.library_id ?? undefined,
+      conversation_id: log?.conversation_id ?? undefined,
+    }),
   });
   const raw = await res.text();
   let data: { embedding?: number[]; error?: string } = {};
@@ -17,7 +55,14 @@ export async function fetchEmbedding(text: string): Promise<number[]> {
   } catch {
     throw new Error(raw.slice(0, 200) || `Embeddings API invalid JSON (${res.status})`);
   }
-  if (!res.ok) throw new Error(data.error || `Embeddings failed (${res.status})`);
+  const errMsg = data.error || (res.ok ? "" : `Embeddings failed (${res.status})`);
+  if (!res.ok) {
+    if (attempt < 2 && isEmbedRateLimited(errMsg)) {
+      await new Promise((r) => setTimeout(r, retryDelayMs(errMsg)));
+      return fetchEmbedding(text, attempt + 1, log);
+    }
+    throw new Error(errMsg);
+  }
   if (!data.embedding?.length) throw new Error("Embeddings API returned no vector.");
   return data.embedding;
 }
@@ -153,9 +198,14 @@ export async function retrieveRagChunks(
   supabase: SupabaseClient,
   libraryId: string,
   query: string,
-  matchCount = 8
+  matchCount = 8,
+  log?: { conversation_id?: string | null }
 ): Promise<RetrievedRow[]> {
-  const embedding = await fetchEmbedding(query);
+  const embedding = await fetchEmbedding(query, 0, {
+    purpose: "rag_query",
+    library_id: libraryId,
+    conversation_id: log?.conversation_id ?? null,
+  });
   const vecStr = `[${embedding.join(",")}]`;
   const { data, error } = await supabase.rpc("match_knowledge_chunks", {
     p_library_id: libraryId,
@@ -219,7 +269,7 @@ export async function retrieveCoachPlaybookForDebrief(
   libraryId: string,
   query: string,
   matchCount = 10,
-  opts?: { profileId?: string | null }
+  opts?: { profileId?: string | null; conversation_id?: string | null }
 ): Promise<RetrievedRow[]> {
   if (opts?.profileId) {
     const ok = await isEnrolledInLibrary(supabase, libraryId, opts.profileId);
@@ -228,7 +278,9 @@ export async function retrieveCoachPlaybookForDebrief(
       return [];
     }
   }
-  const matches = await retrieveRagChunks(supabase, libraryId, query, matchCount);
+  const matches = await retrieveRagChunks(supabase, libraryId, query, matchCount, {
+    conversation_id: opts?.conversation_id ?? null,
+  });
   return attachDocumentTitles(supabase, matches);
 }
 

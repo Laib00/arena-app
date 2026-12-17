@@ -5,6 +5,7 @@ import { supabase } from "../supabaseClient";
 import { APP_BASE, appPath } from "../routes";
 import { NAVY, GOLD, CREAM, inputStyle } from "../theme";
 import { chunkPastedText } from "./chunkPaste";
+import { coachFacingEmbedError } from "./coachFacingError";
 import { fetchEmbedding } from "../rag";
 import CoachDashboard from "./CoachDashboard";
 import CoachProfileForm from "./CoachProfileForm";
@@ -375,6 +376,10 @@ function LibraryDetail({ profileId, libraryId }: { profileId: string; libraryId:
   const [activateOk, setActivateOk] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [embedding, setEmbedding] = useState(false);
+  const [embedProgress, setEmbedProgress] = useState<{
+    doneThisRun: number;
+    remaining: number | null;
+  } | null>(null);
   const [activating, setActivating] = useState(false);
   const [traineeEmail, setTraineeEmail] = useState("");
   const [enrolling, setEnrolling] = useState(false);
@@ -896,42 +901,79 @@ function LibraryDetail({ profileId, libraryId }: { profileId: string; libraryId:
     }
   }
 
-  /** Embed any chunks missing vectors. Runs after upload/paste and on load catch-up. */
+  const EMBED_BATCH_SIZE = 40;
+
+  /** Embed chunks missing vectors (batched). Large files can take many minutes on free-tier embed RPM. */
   async function embedMissingChunks(): Promise<{ ok: boolean; count: number; error?: string }> {
     setEmbedding(true);
     setEmbedError(null);
     setEmbedOk(null);
+    setEmbedProgress({ doneThisRun: 0, remaining: null });
+    let indexed = 0;
     try {
-      const { data: rows, error: qErr } = await supabase
+      while (true) {
+        const { count: remaining, error: countErr } = await supabase
+          .from("knowledge_chunks")
+          .select("id", { count: "exact", head: true })
+          .eq("library_id", libraryId)
+          .is("embedding", null);
+        if (countErr) throw countErr;
+        if (!remaining) break;
+
+        const { data: rows, error: qErr } = await supabase
+          .from("knowledge_chunks")
+          .select("id, content")
+          .eq("library_id", libraryId)
+          .is("embedding", null)
+          .limit(EMBED_BATCH_SIZE);
+        if (qErr) throw qErr;
+        if (!rows?.length) break;
+
+        for (let i = 0; i < rows.length; i++) {
+          const row = rows[i];
+          setEmbedProgress({
+            doneThisRun: indexed + i + 1,
+            remaining: Math.max(0, (remaining ?? rows.length) - i - 1),
+          });
+          const emb = await fetchEmbedding(row.content, 0, {
+            purpose: "ingest",
+            library_id: libraryId,
+          });
+          const vecStr = `[${emb.join(",")}]`;
+          const { error: rpcErr } = await supabase.rpc("set_knowledge_chunk_embedding", {
+            p_chunk_id: row.id,
+            p_embedding: vecStr,
+          } as never);
+          if (rpcErr) throw new Error(rpcErr.message);
+        }
+        indexed += rows.length;
+        if (rows.length < EMBED_BATCH_SIZE) break;
+      }
+
+      const { count: left } = await supabase
         .from("knowledge_chunks")
-        .select("id, content")
+        .select("id", { count: "exact", head: true })
         .eq("library_id", libraryId)
-        .is("embedding", null)
-        .limit(400);
-      if (qErr) throw qErr;
-      if (!rows?.length) {
-        setEmbedding(false);
-        void load();
-        return { ok: true, count: 0 };
-      }
-      for (const row of rows) {
-        const emb = await fetchEmbedding(row.content);
-        const vecStr = `[${emb.join(",")}]`;
-        const { error: rpcErr } = await supabase.rpc("set_knowledge_chunk_embedding", {
-          p_chunk_id: row.id,
-          p_embedding: vecStr,
-        } as never);
-        if (rpcErr) throw new Error(rpcErr.message);
-      }
-      setEmbedOk("Materials are ready for practice.");
+        .is("embedding", null);
+
       void load();
-      return { ok: true, count: rows.length };
+      if ((left ?? 0) === 0) {
+        setEmbedOk("Materials are ready for practice.");
+      } else {
+        setEmbedError(
+          `${left ?? "Some"} piece(s) still need indexing. Click Prepare materials to continue.`
+        );
+      }
+      return { ok: (left ?? 0) === 0, count: indexed };
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
+      const raw = e instanceof Error ? e.message : String(e);
+      const msg = coachFacingEmbedError(raw);
       setEmbedError(msg);
-      return { ok: false, count: 0, error: msg };
+      void load();
+      return { ok: false, count: indexed, error: msg };
     } finally {
       setEmbedding(false);
+      setEmbedProgress(null);
     }
   }
 
@@ -1482,11 +1524,7 @@ function LibraryDetail({ profileId, libraryId }: { profileId: string; libraryId:
           {detailsOk && <div style={{ color: "#2F5233" }}>{detailsOk}</div>}
           {activateOk && <div style={{ color: "#2F5233" }}>{activateOk}</div>}
           {activateError && <div style={{ color: "#7A2E3A" }}>{activateError}</div>}
-          {embedError && (
-            <div style={{ color: "#7A2E3A" }}>
-              Couldn’t finish preparing materials. {embedError}
-            </div>
-          )}
+          {embedError && <div style={{ color: "#7A2E3A" }}>{embedError}</div>}
           {deleteError && <div style={{ color: "#7A2E3A" }}>{deleteError}</div>}
         </div>
       )}
@@ -1561,7 +1599,16 @@ function LibraryDetail({ profileId, libraryId }: { profileId: string; libraryId:
                         Materials ({documents.length})
                       </div>
                       {embedding ? (
-                        <span style={{ fontSize: 12, fontWeight: 600, color: GOLD }}>Preparing…</span>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: GOLD }}>
+                          Preparing…
+                          {embedProgress
+                            ? ` ${embedProgress.doneThisRun}${
+                                embedProgress.remaining != null
+                                  ? ` / ~${embedProgress.doneThisRun + embedProgress.remaining}`
+                                  : ""
+                              } chunks`
+                            : ""}
+                        </span>
                       ) : chunkCount != null && embeddedCount != null && chunkCount > 0 && embeddedCount >= chunkCount ? (
                         <span style={{ fontSize: 12, fontWeight: 600, color: "#2F5233" }}>Ready for practice</span>
                       ) : chunkCount != null && chunkCount > 0 ? (
@@ -1899,7 +1946,13 @@ function LibraryDetail({ profileId, libraryId }: { profileId: string; libraryId:
           })}
           <p style={{ margin: "8px 0 0", fontSize: 12, color: "#6B7280", lineHeight: 1.45 }}>
             {embedding
-              ? "Preparing your materials for practice…"
+              ? embedProgress
+                ? `Indexing chunk ${embedProgress.doneThisRun}${
+                    embedProgress.remaining != null
+                      ? ` — about ${embedProgress.remaining} left. Large files can take several minutes (Gemini embed rate limits).`
+                      : "…"
+                  }`
+                : "Preparing your materials for practice…"
               : "Arena prepares your materials for practice automatically after you add them."}
           </p>
           {hasMaterials && !isActive && (
